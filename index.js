@@ -226,7 +226,7 @@ class QuestAutocompleter {
     updateQuestProgress(qid, done) { const quest = this.quests.find(q => q.id === qid); if (quest) quest.done = Math.min(quest.needed || 0, done); }
     markQuestDone(qid) { const quest = this.quests.find(q => q.id === qid); if (quest) quest.done = quest.needed || 0; }
     async completeVideo(quest) { const qid = quest["id"]; const secNeeded = Math.max(0, getSecondsNeeded(quest) || 0); let secDone = Math.min(secNeeded, getSecondsDone(quest) || 0); while (secDone < secNeeded) { if (this.isStopped()) return; try { const res = await this.api.post(`/quests/${qid}/video-progress`, { "timestamp": secDone + (PROGRESS_INTERVAL/1000) + Math.random() * 0.5 }); if (res.status === 200) { const body = await res.json(); const prog = body["progress"] || {}; const taskType = getTaskType(quest); if (prog[taskType] && typeof prog[taskType]["value"] === "number") secDone = Math.min(secNeeded, prog[taskType]["value"]); this.updateQuestProgress(qid, secDone); if (body["completed_at"] || secDone >= secNeeded) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } else if (res.status === 429) { const body = await res.json(); const wait = (body["retry_after"] || 5) * 1000 + 1000; await sleep(wait); continue; } else { const checkRes = await this.api.get(`/quests/${qid}`); if (checkRes.status === 200) { const questData = await checkRes.json(); if (isCompleted(questData)) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } await sleep(5000); continue; } } catch (e) { await sleep(5000); } await sleep(PROGRESS_INTERVAL); if (this.onUpdate) this.onUpdate(); } try { await this.api.post(`/quests/${qid}/video-progress`, { "timestamp": secNeeded }); } catch {} await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); }
-    async completeHeartbeat(quest) { const qid = quest["id"]; const taskType = getTaskType(quest); const secNeeded = Math.max(0, getSecondsNeeded(quest) || 0); let secDone = Math.min(secNeeded, getSecondsDone(quest) || 0); const pid = Math.floor(Math.random() * 29000) + 1000; const streamKey = taskType.includes("STREAM") ? `call:0:${pid}` : "call:0:1"; while (secDone < secNeeded) { if (this.isStopped()) return; try { const res = await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": false }); if (res.status === 200) { const body = await res.json(); const prog = body["progress"] || {}; if (prog[taskType]) secDone = Math.min(secNeeded, prog[taskType]["value"] || 0); this.updateQuestProgress(qid, secDone); if (body["completed_at"] || secDone >= secNeeded) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } else if (res.status === 429) { const body = await res.json(); const wait = (body["retry_after"] || 10) * 1000 + 1000; await sleep(wait); continue; } else { const checkRes = await this.api.get(`/quests/${qid}`); if (checkRes.status === 200) { const questData = await checkRes.json(); if (isCompleted(questData)) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } await sleep(10000); continue; } } catch (e) { await sleep(10000); } await sleep(PROGRESS_INTERVAL); if (this.onUpdate) this.onUpdate(); } try { await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": true }); } catch {} await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); }
+    async completeHeartbeat(quest) { const qid = quest["id"]; const taskType = getTaskType(quest); const secNeeded = Math.max(0, getSecondsNeeded(quest) || 0); let secDone = Math.min(secNeeded, getSecondsDone(quest) || 0); const pid = Math.floor(Math.random() * 29000) + 1000; const streamKey = taskType.includes("STREAM") ? `call:0:${pid}` : "call:0:1"; while (secDone < secNeeded) { if (this.isStopped()) return; try { const res = await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": false }); if (res.status === 200 ||) { const body = await res.json sec(); const prog = body["progress"]Done || {}; if (prog >=[taskType]) secDone = Math.min(secNeeded, prog[taskType]["value"] || 0); this.updateQuestProgress(qid, secDone); if (body["completed_at"] secNeeded) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } else if (res.status === 429) { const body = await res.json(); const wait = (body["retry_after"] || 10) * 1000 + 1000; await sleep(wait); continue; } else { const checkRes = await this.api.get(`/quests/${qid}`); if (checkRes.status === 200) { const questData = await checkRes.json(); if (isCompleted(questData)) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } await sleep(10000); continue; } } catch (e) { await sleep(10000); } await sleep(PROGRESS_INTERVAL); if (this.onUpdate) this.onUpdate(); } try { await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": true }); } catch {} await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); }
     async processQuest(quest) { const qid = quest["id"]; const taskType = getTaskType(quest); if (!taskType || this.completedQuestIds.has(qid) || this.isStopped()) return; if (["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE"].includes(taskType)) await this.completeVideo(quest); else await this.completeHeartbeat(quest); this.completedQuestIds.add(qid); }
     async processAllQuests() { if (this.isStopped()) return; let quests = await this.fetchQuests(); if (quests.length === 0) { this.quests = []; if (this.onUpdate) this.onUpdate(); this._isActive = false; return; } quests = await this.autoAcceptQuests(quests); const actionable = quests.filter(q => isEnrolled(q) && !isCompleted(q) && isCompletable(q) && !this.completedQuestIds.has(q["id"])); if (actionable.length === 0) { this.quests = []; if (this.onUpdate) this.onUpdate(); this._isActive = false; return; } this.quests = actionable.map(q => ({ id: q["id"], name: escapeMarkdown(getQuestName(q)), reward: escapeMarkdown(getQuestReward(q)), type: getTaskType(q), needed: getSecondsNeeded(q) || 0, done: getSecondsDone(q) || 0, status: 'running' })); if (this.onUpdate) this.onUpdate(); if (CONCURRENT_QUESTS) await Promise.all(actionable.map(q => this.processQuest(q))); else for (const q of actionable) { if (this.isStopped()) break; await this.processQuest(q); await sleep(2000); } this._isActive = false; if (this.onUpdate) this.onUpdate(); }
 }
@@ -279,9 +279,7 @@ async function buildScienceSuperProps(launchSignature, heartbeatSession) {
                 props = { ...scienceLocalProps(), ...json.properties };
             }
         }
-    } catch (_) {
-        // fallback local props
-    }
+    } catch (_) {}
     props.client_launch_id = crypto.randomUUID();
     props.launch_signature = launchSignature;
     props.client_heartbeat_session_id = heartbeatSession;
@@ -528,6 +526,56 @@ class ScienceSpoofer {
             await sleep(delay);
         }
         return sentOk;
+    }
+}
+
+// ============================================================
+// LIVE IDLE 1x CHO CÂY KIẾM (ĐÃ KHÔI PHỤC)
+// ============================================================
+async function runLiveIdle(scienceClient, game, totalHours, statusMsg, username) {
+    const sid = crypto.randomUUID();
+    const startTime = Date.now();
+    const targetMs = totalHours * 3600 * 1000;
+
+    console.log(chalk.cyan(`[LiveIdle] Bắt đầu ${username} | ${game.name} | ${totalHours}h`));
+
+    const initEvents = [
+        scienceClient.buildHeartbeat(game, 0, sid, true, false, startTime),
+        scienceClient.buildLaunch(game)
+    ];
+    const initStatus = await scienceClient.post(initEvents);
+    if (initStatus !== 204 && initStatus !== 200) {
+        await statusMsg(`❌ Không thể bắt đầu Live Idle [${initStatus}]. Kiểm tra Token/Cookie.`);
+        return false;
+    }
+
+    await statusMsg(`⚔️ **${escapeMarkdown(username)}** đang Live Idle **${game.name}** (${totalHours}h, 1x thực tế)...`);
+
+    let lastUpdate = Date.now();
+    while (true) {
+        await sleep(60000);
+        const now = Date.now();
+        const elapsed = now - startTime;
+
+        if (elapsed >= targetMs) {
+            const finalHb = scienceClient.buildHeartbeat(game, targetMs, sid, false, true, now);
+            await scienceClient.post([finalHb]);
+            await statusMsg(`✅ Hoàn tất Live Idle **${totalHours}h** cho **${game.name}**. Chờ 24–48h để Discord đồng bộ cây kiếm.`);
+            return true;
+        }
+
+        const hb = scienceClient.buildHeartbeat(game, elapsed, sid, false, false, now);
+        const st = await scienceClient.post([hb]);
+
+        if (st === 401 || st === 403) {
+            await statusMsg(`❌ [${st}] Cookie hết hạn hoặc bị Cloudflare chặn. Dừng Live Idle.`);
+            return false;
+        }
+
+        if (now - lastUpdate >= 300000) {
+            lastUpdate = now;
+            console.log(chalk.cyan(`[LiveIdle] ${username} | ${game.name} | ${(elapsed / 3600000).toFixed(2)}h / ${totalHours}h`));
+        }
     }
 }
 
@@ -807,7 +855,7 @@ const commands = [
         .addIntegerOption(o => o.setName('loops').setDescription('Số vòng chạy (mặc định 1)').setMinValue(1).setMaxValue(5)),
     new SlashCommandBuilder()
         .setName('science')
-        .setDescription('Spoof game count + playtime (giống 5000.py, chỉ cần token + cookie)'),
+        .setDescription('Spoof game count + playtime nhanh (giống 5000.py)'),
 ];
 
 // ============================================================
@@ -847,7 +895,7 @@ client.on(Events.InteractionCreate, async interaction => {
                         '<a:yh3_muiten:1535302764823842907> **`/spam`** – Spam bằng user token\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/nhay`** – Spam nhiều tin nhắn + tag\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/bagege`** – Farm cây kiếm (Live Idle 1x) & game count\n' +
-                        '<a:yh3_muiten:1535302764823842907> **`/science`** – Spoof game count + playtime (giống 5000.py)\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/science`** – Spoof game count + playtime nhanh\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/stop`** / **`/dung`** – Dừng spam\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/help`** – Hiển thị hướng dẫn này'
                     );
@@ -1122,7 +1170,6 @@ client.on(Events.InteractionCreate, async interaction => {
                     const scienceClient = new ScienceClient(token, cookie, fingerprint, analyticsToken, sessionObj);
                     const spoofer       = new ScienceSpoofer(scienceClient);
 
-                    // 1) Spoof giờ chơi giống 5000.py (buildSession với duration = hours)
                     await statusMsg(`⏳ **${escapeMarkdown(username)}** · Spoof giờ chơi (${hours}h/game) cho ${games.length} games...`);
                     const durationMs = Math.floor(hours * 3600 * 1000);
                     const okHours = await spoofer.run(
@@ -1146,7 +1193,6 @@ client.on(Events.InteractionCreate, async interaction => {
                         return statusMsg(`⚠️ Dừng giữa chừng ở phần giờ chơi: ${okHours}/${games.length} games.`);
                     }
 
-                    // 2) Spoof game count (1 phút/game) giống 5000.py
                     await statusMsg(`⏳ **${escapeMarkdown(username)}** · Spoof game count (60s/game) cho ${games.length} games...`);
                     const okCount = await spoofer.run(
                         games,
