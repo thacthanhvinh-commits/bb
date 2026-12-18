@@ -1,7 +1,7 @@
 {
   "name": "discord-science-bot",
   "version": "1.0.0",
-  "description": "Discord bot with AFK voice, Orb Quest farmer, Science Spoofer, spam tools",
+  "description": "Discord bot with AFK voice, Orb Quest, Science Spoofer",
   "main": "index.js",
   "type": "commonjs",
   "scripts": {
@@ -11,10 +11,10 @@
     "node": ">=18.17.0"
   },
   "dependencies": {
-    "discord.js": "^14.16.3",
-    "@discordjs/voice": "^0.17.0",
-    "ws": "^8.18.0",
-    "axios": "^1.7.7",
-    "chalk": "^4.1.2"
+    "discord.js": "14.16.3",
+    "@discordjs/voice": "0.17.0",
+    "ws": "8.18.0",
+    "axios": "1.7.7",
+    "chalk": "4.1.2"
   }
 }
