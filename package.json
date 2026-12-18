@@ -1,20 +1,20 @@
 {
-  "name": "discord-science-bot",
+  "name": "discord-bot-science-spoofer",
   "version": "1.0.0",
-  "description": "Discord bot with AFK voice, Orb Quest, Science Spoofer",
+  "private": true,
   "main": "index.js",
-  "type": "commonjs",
   "scripts": {
     "start": "node index.js"
   },
   "engines": {
-    "node": ">=18.17.0"
+    "node": ">=18"
   },
   "dependencies": {
-    "discord.js": "14.16.3",
-    "@discordjs/voice": "0.17.0",
-    "ws": "8.18.0",
-    "axios": "1.7.7",
-    "chalk": "4.1.2"
+    "discord.js": "^14.16.3",
+    "@discordjs/voice": "^0.18.0",
+    "ws": "^8.18.0",
+    "axios": "^1.7.7",
+    "chalk": "^4.1.2",
+    "libsodium-wrappers": "^0.7.15"
   }
 }
