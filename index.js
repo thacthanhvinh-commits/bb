@@ -30,12 +30,14 @@ if (!BOT_TOKEN) {
     process.exit(1);
 }
 
+const EPHEMERAL = 64; // MessageFlags.Ephemeral
+
 // ============================================================
 // CONSTANTS & SHARED HELPERS
 // ============================================================
 const GATEWAY_URL = 'wss://gateway.discord.gg/?v=9&encoding=json';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-function escapeMarkdown(text) { if (!text) return ''; return text.replace(/\*/g, '∗').replace(/_/g, '＿'); }
+function escapeMarkdown(text) { if (!text) return ''; return String(text).replace(/\*/g, '∗').replace(/_/g, '＿'); }
 function truncate(str, maxLen = 1000) { if (!str) return ''; return str.length <= maxLen ? str : str.substring(0, maxLen - 3) + '...'; }
 function truncateLinesSafe(str, maxLen = 1000) {
     if (!str) return ''; if (str.length <= maxLen) return str;
@@ -230,7 +232,7 @@ class QuestAutocompleter {
 }
 
 // ============================================================
-// SCIENCE SPOOFER (BAGEGE) HELPERS + LIVE IDLE
+// SCIENCE SPOOFER HELPERS
 // ============================================================
 const SCIENCE_GAMES_FILE = path.join(__dirname, "data", "games.json");
 const SCIENCE_ME_URL = "https://discord.com/api/v9/users/@me?with_analytics_token=true";
@@ -260,10 +262,10 @@ function scienceLocalProps() {
 }
 
 async function buildScienceSuperProps(launchSignature, heartbeatSession) {
-    let props;
+    let props = scienceLocalProps();
     try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 10000);
+        const timeout = setTimeout(() => controller.abort(), 8000);
         const res = await fetch(SCIENCE_PROPERTIES_URL, {
             method: "POST",
             headers: { "content-type": "application/json", "user-agent": SCIENCE_USER_AGENT },
@@ -271,10 +273,14 @@ async function buildScienceSuperProps(launchSignature, heartbeatSession) {
             signal: controller.signal,
         });
         clearTimeout(timeout);
-        const json = await res.json();
-        props = json.properties;
+        if (res.ok) {
+            const json = await res.json();
+            if (json && json.properties && typeof json.properties === "object") {
+                props = { ...scienceLocalProps(), ...json.properties };
+            }
+        }
     } catch (_) {
-        props = scienceLocalProps();
+        // fallback local props
     }
     props.client_launch_id = crypto.randomUUID();
     props.launch_signature = launchSignature;
@@ -315,7 +321,10 @@ async function scienceDownloadGames() {
             headers: { "User-Agent": "Mozilla/5.0" },
             signal: controller.signal,
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const raw = await res.text();
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) throw new Error("games.json không phải mảng");
         fs.mkdirSync(path.dirname(SCIENCE_GAMES_FILE), { recursive: true });
         fs.writeFileSync(SCIENCE_GAMES_FILE, raw, "utf8");
         return raw;
@@ -327,15 +336,28 @@ async function scienceDownloadGames() {
 async function loadScienceGames() {
     let raw = "";
     if (fs.existsSync(SCIENCE_GAMES_FILE)) {
-        raw = fs.readFileSync(SCIENCE_GAMES_FILE, "utf8");
-    } else {
+        try {
+            raw = fs.readFileSync(SCIENCE_GAMES_FILE, "utf8");
+            const test = JSON.parse(raw);
+            if (!Array.isArray(test)) raw = "";
+        } catch (_) {
+            raw = "";
+        }
+    }
+    if (!raw) {
         try {
             raw = await scienceDownloadGames();
         } catch (_) {
             return [];
         }
     }
-    const data = JSON.parse(raw);
+    let data;
+    try {
+        data = JSON.parse(raw);
+    } catch (_) {
+        return [];
+    }
+    if (!Array.isArray(data)) return [];
     const games = [];
     const seen = new Set();
     for (const entry of data) {
@@ -506,54 +528,6 @@ class ScienceSpoofer {
             await sleep(delay);
         }
         return sentOk;
-    }
-}
-
-// ============================================================
-// LIVE IDLE 1x CHO CÂY KIẾM (KHÔNG BẮT BUỘC FINGERPRINT)
-// ============================================================
-async function runLiveIdle(scienceClient, game, totalHours, statusMsg, username) {
-    const sid = crypto.randomUUID();
-    const startTime = Date.now();
-    const targetMs = totalHours * 3600 * 1000;
-
-    const initEvents = [
-        scienceClient.buildHeartbeat(game, 0, sid, true, false, startTime),
-        scienceClient.buildLaunch(game)
-    ];
-    const initStatus = await scienceClient.post(initEvents);
-    if (initStatus !== 204 && initStatus !== 200) {
-        await statusMsg(`❌ Không thể bắt đầu Live Idle [${initStatus}]. Kiểm tra Token/Cookie.`);
-        return false;
-    }
-
-    await statusMsg(`⚔️ **${escapeMarkdown(username)}** đang Live Idle **${game.name}** (${totalHours}h, 1x thực tế)...`);
-
-    let lastUpdate = Date.now();
-    while (true) {
-        await sleep(60000);
-        const now = Date.now();
-        const elapsed = now - startTime;
-
-        if (elapsed >= targetMs) {
-            const finalHb = scienceClient.buildHeartbeat(game, targetMs, sid, false, true, now);
-            await scienceClient.post([finalHb]);
-            await statusMsg(`✅ Hoàn tất Live Idle **${totalHours}h** cho **${game.name}**. Chờ 24–48h để Discord đồng bộ cây kiếm.`);
-            return true;
-        }
-
-        const hb = scienceClient.buildHeartbeat(game, elapsed, sid, false, false, now);
-        const st = await scienceClient.post([hb]);
-
-        if (st === 401 || st === 403) {
-            await statusMsg(`❌ [${st}] Cookie hết hạn hoặc bị Cloudflare chặn. Dừng Live Idle.`);
-            return false;
-        }
-
-        if (now - lastUpdate >= 300000) {
-            lastUpdate = now;
-            console.log(chalk.cyan(`[LiveIdle] ${username} | ${game.name} | ${(elapsed / 3600000).toFixed(2)}h / ${totalHours}h`));
-        }
     }
 }
 
@@ -831,10 +805,9 @@ const commands = [
         ))
         .addNumberOption(o => o.setName('hours').setDescription('Số giờ Live Idle thực tế (mặc định 5)').setMinValue(0.1).setMaxValue(24))
         .addIntegerOption(o => o.setName('loops').setDescription('Số vòng chạy (mặc định 1)').setMinValue(1).setMaxValue(5)),
-    // >>> NEW: /science - chỉ cần token + cookie
     new SlashCommandBuilder()
         .setName('science')
-        .setDescription('Spoof game count + playtime (chỉ cần token + cookie)'),
+        .setDescription('Spoof game count + playtime (giống 5000.py, chỉ cần token + cookie)'),
 ];
 
 // ============================================================
@@ -874,7 +847,7 @@ client.on(Events.InteractionCreate, async interaction => {
                         '<a:yh3_muiten:1535302764823842907> **`/spam`** – Spam bằng user token\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/nhay`** – Spam nhiều tin nhắn + tag\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/bagege`** – Farm cây kiếm (Live Idle 1x) & game count\n' +
-                        '<a:yh3_muiten:1535302764823842907> **`/science`** – Spoof game count + playtime (chỉ cần token + cookie)\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/science`** – Spoof game count + playtime (giống 5000.py)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/stop`** / **`/dung`** – Dừng spam\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/help`** – Hiển thị hướng dẫn này'
                     );
@@ -888,10 +861,10 @@ client.on(Events.InteractionCreate, async interaction => {
                 const messageContent = interaction.options.getString('noi_dung');
                 const channelId = interaction.options.getString('id_kênh');
                 const targetChannel = interaction.guild.channels.cache.get(channelId);
-                if (!targetChannel) return interaction.reply({ content: `❌ Không tìm thấy kênh ID: ${channelId}.`, ephemeral: true });
-                if (!targetChannel.permissionsFor(client.user).has('SendMessages')) return interaction.reply({ content: `❌ Bot không có quyền gửi tin nhắn vào kênh <#${channelId}>.`, ephemeral: true });
+                if (!targetChannel) return interaction.reply({ content: `❌ Không tìm thấy kênh ID: ${channelId}.`, flags: EPHEMERAL });
+                if (!targetChannel.permissionsFor(client.user).has('SendMessages')) return interaction.reply({ content: `❌ Bot không có quyền gửi tin nhắn vào kênh <#${channelId}>.`, flags: EPHEMERAL });
                 try {
-                    await interaction.deferReply({ ephemeral: true });
+                    await interaction.deferReply({ flags: EPHEMERAL });
                     await targetChannel.send({ content: messageContent, files: [new AttachmentBuilder(imageUrl)], allowedMentions: { parse: ['everyone', 'roles'] } });
                     await interaction.editReply({ content: `✅ Đã đăng tin thành công tại <#${channelId}>!` });
                 } catch (error) {
@@ -918,10 +891,10 @@ client.on(Events.InteractionCreate, async interaction => {
                 const delayMin = interaction.options.getNumber('delay_min');
                 const delayMax = interaction.options.getNumber('delay_max');
                 const tagsRaw = interaction.options.getString('tags') || '';
-                if (delayMin <= 0 || delayMax < delayMin) return interaction.reply({ content: '⚠️ Delay không hợp lệ.', ephemeral: true });
-                if (!/^\d+$/.test(channelId)) return interaction.reply({ content: 'Channel ID không hợp lệ!', ephemeral: true });
+                if (delayMin <= 0 || delayMax < delayMin) return interaction.reply({ content: '⚠️ Delay không hợp lệ.', flags: EPHEMERAL });
+                if (!/^\d+$/.test(channelId)) return interaction.reply({ content: 'Channel ID không hợp lệ!', flags: EPHEMERAL });
                 const tokens = tokenRaw.split(/[\n,]+/).map(t => t.trim()).filter(Boolean);
-                if (!tokens.length) return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', ephemeral: true });
+                if (!tokens.length) return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', flags: EPHEMERAL });
                 const tags = tagsRaw.split(/[\n,]+/).map(t => t.trim()).filter(Boolean).map(id => `<@${id}>`);
                 pendingNhayData.set(interaction.user.id, { tokens, channelId, delayMin, delayMax, tags, guildId: interaction.guild?.id || null });
                 const modal = new ModalBuilder().setCustomId('nhayModal').setTitle('Nhập nội dung spam').addComponents(
@@ -935,10 +908,10 @@ client.on(Events.InteractionCreate, async interaction => {
                 const userId = interaction.user.id;
                 if (channelIdInput && channelIdInput.trim()) {
                     const stopped = stopSpam(userId, channelIdInput.trim());
-                    await interaction.reply({ content: stopped ? `⏹ Đã dừng phiên spam của bạn ở kênh ${channelIdInput}` : 'Bạn không có phiên spam nào cho kênh này.', ephemeral: true });
+                    await interaction.reply({ content: stopped ? `⏹ Đã dừng phiên spam của bạn ở kênh ${channelIdInput}` : 'Bạn không có phiên spam nào cho kênh này.', flags: EPHEMERAL });
                 } else {
                     const count = stopAllSpam(userId);
-                    await interaction.reply({ content: count > 0 ? `⏹ Đã dừng tất cả ${count} phiên spam của bạn.` : 'Hiện bạn không có phiên spam nào đang chạy.', ephemeral: true });
+                    await interaction.reply({ content: count > 0 ? `⏹ Đã dừng tất cả ${count} phiên spam của bạn.` : 'Hiện bạn không có phiên spam nào đang chạy.', flags: EPHEMERAL });
                 }
                 return;
             }
@@ -977,7 +950,6 @@ client.on(Events.InteractionCreate, async interaction => {
                 await interaction.showModal(modal); return;
             }
 
-            // >>> NEW: /science
             if (cmd === 'science') {
                 const modal = new ModalBuilder()
                     .setCustomId('scienceModal')
@@ -1001,21 +973,14 @@ client.on(Events.InteractionCreate, async interaction => {
                     new ActionRowBuilder().addComponents(
                         new TextInputBuilder()
                             .setCustomId('hours')
-                            .setLabel('Số giờ Live Idle (mặc định 5)')
-                            .setStyle(TextInputStyle.Short)
-                            .setRequired(false)
-                    ),
-                    new ActionRowBuilder().addComponents(
-                        new TextInputBuilder()
-                            .setCustomId('game_name')
-                            .setLabel('Tên game Live Idle (tuỳ chọn)')
+                            .setLabel('Số giờ cần spoof (mặc định 5)')
                             .setStyle(TextInputStyle.Short)
                             .setRequired(false)
                     ),
                     new ActionRowBuilder().addComponents(
                         new TextInputBuilder()
                             .setCustomId('fingerprint')
-                            .setLabel('Fingerprint (tuỳ chọn, chỉ cần cho game count)')
+                            .setLabel('Fingerprint (tuỳ chọn)')
                             .setStyle(TextInputStyle.Short)
                             .setRequired(false)
                     )
@@ -1103,17 +1068,19 @@ client.on(Events.InteractionCreate, async interaction => {
         if (interaction.isModalSubmit()) {
             const modalId = interaction.customId;
 
-            // >>> NEW: /science modal
             if (modalId === 'scienceModal') {
                 try {
-                    const token       = interaction.fields.getTextInputValue('token').trim();
-                    const cookie      = interaction.fields.getTextInputValue('cookie').trim();
-                    const hoursRaw    = interaction.fields.getTextInputValue('hours').trim();
-                    const gameName    = interaction.fields.getTextInputValue('game_name').trim();
-                    const fingerprint = interaction.fields.getTextInputValue('fingerprint').trim();
+                    const getField = (id) => {
+                        try { return String(interaction.fields.getTextInputValue(id) ?? '').trim(); }
+                        catch (_) { return ''; }
+                    };
+                    const token       = getField('token');
+                    const cookie      = getField('cookie');
+                    const hoursRaw    = getField('hours');
+                    const fingerprint = getField('fingerprint');
 
                     if (!token || !cookie) {
-                        return interaction.reply({ content: '❌ Thiếu Token hoặc Cookie!', ephemeral: true });
+                        return interaction.reply({ content: '❌ Thiếu Token hoặc Cookie!', flags: EPHEMERAL });
                     }
 
                     let hours = 5;
@@ -1122,7 +1089,7 @@ client.on(Events.InteractionCreate, async interaction => {
                         if (!isNaN(parsed) && parsed > 0 && parsed <= 24) hours = parsed;
                     }
 
-                    await interaction.deferReply({ ephemeral: true });
+                    await interaction.deferReply({ flags: EPHEMERAL });
                     const statusMsg = async (text) => {
                         try { await interaction.editReply({ content: text }); } catch (_) {}
                     };
@@ -1141,7 +1108,8 @@ client.on(Events.InteractionCreate, async interaction => {
                     const username = userData.global_name || userData.username || 'Unknown';
                     await statusMsg(`⏳ **${escapeMarkdown(username)}** · Đang tải danh sách game...`);
 
-                    const games = (await loadScienceGames()).slice(0, 10000);
+                    const allGames = await loadScienceGames();
+                    const games = allGames.slice(0, 1000);
                     if (!games.length) {
                         return interaction.editReply({ content: `❌ Không tải được danh sách game tại: ${SCIENCE_GAMES_FILE}` });
                     }
@@ -1154,70 +1122,66 @@ client.on(Events.InteractionCreate, async interaction => {
                     const scienceClient = new ScienceClient(token, cookie, fingerprint, analyticsToken, sessionObj);
                     const spoofer       = new ScienceSpoofer(scienceClient);
 
-                    // Xác định game Live Idle
-                    let targetGame = games[0];
-                    if (gameName) {
-                        const kw = gameName.toLowerCase().trim();
-                        const found = games.find(g =>
-                            g.name.toLowerCase() === kw ||
-                            g.name.toLowerCase().includes(kw) ||
-                            (g.exe || '').toLowerCase().includes(kw)
-                        );
-                        if (found) {
-                            targetGame = found;
-                        } else {
-                            const exeName = kw.endsWith('.exe') ? gameName : `${gameName}.exe`;
-                            targetGame = { id: '356875221078245376', name: gameName, exe: exeName };
-                            await statusMsg(`⚠️ Không thấy "${gameName}" trong games.json, dùng tạm ID Minecraft + exe ${exeName}`);
+                    // 1) Spoof giờ chơi giống 5000.py (buildSession với duration = hours)
+                    await statusMsg(`⏳ **${escapeMarkdown(username)}** · Spoof giờ chơi (${hours}h/game) cho ${games.length} games...`);
+                    const durationMs = Math.floor(hours * 3600 * 1000);
+                    const okHours = await spoofer.run(
+                        games,
+                        (g) => {
+                            const jitter = Math.floor((Math.random() - 0.5) * 0.1 * durationMs);
+                            return scienceClient.buildSession(g, Math.max(60000, durationMs + jitter));
+                        },
+                        async ({ requestNo, sentOk, total, status, aborted }) => {
+                            if (status === 401 || status === 403) {
+                                await statusMsg(`❌ [${status}] Authorization denied / Cloudflare chặn. Kiểm tra Token/Cookie.`);
+                                return;
+                            }
+                            if (aborted || requestNo % 5 === 0 || sentOk === total) {
+                                await statusMsg(`⏳ **${escapeMarkdown(username)}** · Giờ chơi: ${sentOk}/${total} games (Batch ${requestNo})`);
+                            }
                         }
+                    );
+
+                    if (okHours < games.length) {
+                        return statusMsg(`⚠️ Dừng giữa chừng ở phần giờ chơi: ${okHours}/${games.length} games.`);
                     }
 
-                    // ---- Live Idle 1x ----
-                    await statusMsg(`⚔️ Bắt đầu Live Idle cho **${targetGame.name}** trong **${hours}h**...`);
-                    const okLive = await runLiveIdle(scienceClient, targetGame, hours, statusMsg, username);
-                    if (!okLive) return;
-
-                    // ---- Game Count ----
-                    await statusMsg(`🎮 Bắt đầu Game Count cho ${games.length} games...`);
-                    let lastEdit = 0;
+                    // 2) Spoof game count (1 phút/game) giống 5000.py
+                    await statusMsg(`⏳ **${escapeMarkdown(username)}** · Spoof game count (60s/game) cho ${games.length} games...`);
                     const okCount = await spoofer.run(
                         games,
                         (g) => scienceClient.buildSession(g, 60 * 1000),
                         async ({ requestNo, sentOk, total, status, aborted }) => {
                             if (status === 401 || status === 403) {
-                                await statusMsg(`❌ [${status}] Authorization denied / Cloudflare chặn.`);
+                                await statusMsg(`❌ [${status}] Authorization denied / Cloudflare chặn. Kiểm tra Token/Cookie.`);
                                 return;
                             }
-                            const now = Date.now();
-                            if (aborted || requestNo % 10 === 0 || sentOk === total || now - lastEdit > 5000) {
-                                lastEdit = now;
-                                await statusMsg(`⏳ **${escapeMarkdown(username)}** Game Count: ${sentOk}/${total} games (Batch ${requestNo})`);
+                            if (aborted || requestNo % 5 === 0 || sentOk === total) {
+                                await statusMsg(`⏳ **${escapeMarkdown(username)}** · Game count: ${sentOk}/${total} games (Batch ${requestNo})`);
                             }
                         }
                     );
 
                     if (okCount < games.length) {
-                        await statusMsg(`⚠️ Dừng giữa chừng: ${okCount}/${games.length} games.`);
-                        return;
+                        return statusMsg(`⚠️ Dừng giữa chừng ở phần game count: ${okCount}/${games.length} games.`);
                     }
 
                     const doneEmbed = new EmbedBuilder()
                         .setTitle('✅ Science Spoofer hoàn tất')
                         .setColor(0x00FF00)
                         .addFields(
-                            { name: 'Tài khoản',        value: escapeMarkdown(username), inline: true },
-                            { name: 'Số giờ Live Idle', value: `${hours}h`,               inline: true },
-                            { name: 'Game Live Idle',   value: targetGame.name,           inline: true },
-                            { name: 'Tổng game count',  value: `${games.length}`,         inline: true }
+                            { name: 'Tài khoản',       value: escapeMarkdown(username), inline: true },
+                            { name: 'Số giờ đã spoof', value: `${hours}h/game`,         inline: true },
+                            { name: 'Tổng game',       value: `${games.length}`,        inline: true }
                         )
-                        .setFooter({ text: 'Chờ 24-48h để Discord đồng bộ cây kiếm' });
+                        .setFooter({ text: 'Chờ 24–48h để Discord đồng bộ' });
 
                     try { await interaction.editReply({ content: null, embeds: [doneEmbed] }); } catch (_) {}
                 } catch (e) {
                     console.error('❌ Lỗi scienceModal:', e);
                     try {
                         if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi: ${e.message}` });
-                        else await interaction.reply({ content: `❌ Lỗi: ${e.message}`, ephemeral: true });
+                        else if (interaction.isRepliable()) await interaction.reply({ content: `❌ Lỗi: ${e.message}`, flags: EPHEMERAL });
                     } catch (_) {}
                 }
                 return;
@@ -1226,16 +1190,20 @@ client.on(Events.InteractionCreate, async interaction => {
             if (modalId === 'bagegeModal') {
                 try {
                     const pendingData = pendingBagegeData.get(interaction.user.id);
-                    if (!pendingData) return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn. Vui lòng chạy lại /bagege.', ephemeral: true });
+                    if (!pendingData) return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn. Vui lòng chạy lại /bagege.', flags: EPHEMERAL });
                     pendingBagegeData.delete(interaction.user.id);
 
-                    const token = interaction.fields.getTextInputValue('token').trim();
-                    const cookie = interaction.fields.getTextInputValue('cookie').trim();
-                    const fingerprint = interaction.fields.getTextInputValue('fingerprint').trim();
-                    const gameName = interaction.fields.getTextInputValue('game_name').trim();
+                    const getField = (id) => {
+                        try { return String(interaction.fields.getTextInputValue(id) ?? '').trim(); }
+                        catch (_) { return ''; }
+                    };
+                    const token = getField('token');
+                    const cookie = getField('cookie');
+                    const fingerprint = getField('fingerprint');
+                    const gameName = getField('game_name');
 
-                    if (!token || !cookie) return interaction.reply({ content: '❌ Thiếu Token hoặc Cookie!', ephemeral: true });
-                    await interaction.deferReply({ ephemeral: true });
+                    if (!token || !cookie) return interaction.reply({ content: '❌ Thiếu Token hoặc Cookie!', flags: EPHEMERAL });
+                    await interaction.deferReply({ flags: EPHEMERAL });
 
                     const { mode, hours, loops } = pendingData;
                     const statusMsg = async (text) => { try { await interaction.editReply({ content: text }); } catch (_) {} };
@@ -1273,7 +1241,6 @@ client.on(Events.InteractionCreate, async interaction => {
                         const doHours = mode === 'both' || mode === 'hours';
                         const doCount = mode === 'both' || mode === 'count';
 
-                        // LIVE IDLE 1x CHO CÂY KIẾM (KHÔNG BẮT BUỘC FINGERPRINT)
                         if (doHours) {
                             let targetGame = games[0];
                             if (gameName) {
@@ -1284,9 +1251,8 @@ client.on(Events.InteractionCreate, async interaction => {
                                     (g.exe || '').toLowerCase() === kw ||
                                     (g.exe || '').toLowerCase().includes(kw)
                                 );
-                                if (found) {
-                                    targetGame = found;
-                                } else {
+                                if (found) targetGame = found;
+                                else {
                                     const exeName = kw.endsWith('.exe') ? gameName : `${gameName}.exe`;
                                     targetGame = { id: "356875221078245376", name: gameName, exe: exeName };
                                     await statusMsg(`⚠️ Không thấy "${gameName}" trong games.json, dùng tạm ID Minecraft + exe ${exeName}`);
@@ -1298,7 +1264,6 @@ client.on(Events.InteractionCreate, async interaction => {
                             if (!okLive) return;
                         }
 
-                        // GAME COUNT (1 phút/game)
                         if (doCount) {
                             let lastEdit = 0;
                             const okCount = await spoofer.run(games, (g) => scienceClient.buildSession(g, 60 * 1000), async ({ requestNo, sentOk, total, status, aborted }) => {
@@ -1339,7 +1304,7 @@ client.on(Events.InteractionCreate, async interaction => {
                     console.error('❌ Lỗi bagegeModal:', e);
                     try {
                         if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` });
-                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, ephemeral: true });
+                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, flags: EPHEMERAL });
                     } catch (_) {}
                 }
                 return;
@@ -1353,12 +1318,12 @@ client.on(Events.InteractionCreate, async interaction => {
                     const delayMax = parseFloat(interaction.fields.getTextInputValue('delay_max'));
                     const message = interaction.fields.getTextInputValue('message');
 
-                    if (isNaN(delayMin) || isNaN(delayMax) || delayMin <= 0 || delayMax < delayMin) return interaction.reply({ content: '⚠️ Delay không hợp lệ.', ephemeral: true });
-                    if (!/^\d+$/.test(channelId)) return interaction.reply({ content: 'Channel ID không hợp lệ!', ephemeral: true });
+                    if (isNaN(delayMin) || isNaN(delayMax) || delayMin <= 0 || delayMax < delayMin) return interaction.reply({ content: '⚠️ Delay không hợp lệ.', flags: EPHEMERAL });
+                    if (!/^\d+$/.test(channelId)) return interaction.reply({ content: 'Channel ID không hợp lệ!', flags: EPHEMERAL });
 
                     const tokens = tokensRaw.split(/[\n,]+/).map(t => t.trim()).filter(Boolean);
-                    if (!tokens.length) return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', ephemeral: true });
-                    if (!message || !message.trim()) return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', ephemeral: true });
+                    if (!tokens.length) return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', flags: EPHEMERAL });
+                    if (!message || !message.trim()) return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', flags: EPHEMERAL });
 
                     await interaction.deferReply({ ephemeral: false });
                     const guildId = interaction.guild?.id || null;
@@ -1368,7 +1333,7 @@ client.on(Events.InteractionCreate, async interaction => {
                     else await interaction.editReply({ content: `❌ ${result.message}` });
                 } catch (e) {
                     console.error('❌ Lỗi xử lý modal spam:', e);
-                    try { if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` }); else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, ephemeral: true }); } catch (err) {}
+                    try { if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` }); else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, flags: EPHEMERAL }); } catch (err) {}
                 }
                 return;
             }
@@ -1377,10 +1342,10 @@ client.on(Events.InteractionCreate, async interaction => {
                 try {
                     const messagesRaw = interaction.fields.getTextInputValue('messages');
                     const pendingData = pendingNhayData.get(interaction.user.id);
-                    if (!pendingData) return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn.', ephemeral: true });
+                    if (!pendingData) return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn.', flags: EPHEMERAL });
 
                     const messages = messagesRaw.split(/[\n,]+/).map(m => m.trim()).filter(Boolean);
-                    if (!messages.length) return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', ephemeral: true });
+                    if (!messages.length) return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', flags: EPHEMERAL });
 
                     const { tokens, channelId, delayMin, delayMax, tags, guildId } = pendingData;
                     await interaction.deferReply({ ephemeral: false });
@@ -1391,15 +1356,15 @@ client.on(Events.InteractionCreate, async interaction => {
                     else await interaction.editReply({ content: `❌ ${result.message}` });
                 } catch (e) {
                     console.error('❌ Lỗi xử lý modal nhay:', e);
-                    try { if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` }); else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, ephemeral: true }); } catch (err) {}
+                    try { if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` }); else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, flags: EPHEMERAL }); } catch (err) {}
                 }
                 return;
             }
 
             if (modalId === 'getorbModal') {
                 const rawTokens = interaction.fields.getTextInputValue('tokenInput').split(/\r?\n/).map(t => t.trim()).filter(Boolean);
-                if (!rawTokens.length) return interaction.reply({ content: '❌ Bạn chưa nhập token nào.', ephemeral: true });
-                if (rawTokens.length > 1 || rawTokens[0].length > 200) return interaction.reply({ content: '❌ Chỉ được nhập 1 token duy nhất!', ephemeral: true });
+                if (!rawTokens.length) return interaction.reply({ content: '❌ Bạn chưa nhập token nào.', flags: EPHEMERAL });
+                if (rawTokens.length > 1 || rawTokens[0].length > 200) return interaction.reply({ content: '❌ Chỉ được nhập 1 token duy nhất!', flags: EPHEMERAL });
                 const token = rawTokens[0]; await interaction.deferReply();
                 try {
                     const buildNumber = await fetchLatestBuildNumber(); const api = new DiscordApi(token, buildNumber); const user = await api.validateToken();
@@ -1421,8 +1386,8 @@ client.on(Events.InteractionCreate, async interaction => {
             }
             if (modalId === 'sword_modal') {
                 const token = interaction.fields.getTextInputValue('token').trim(); const guildId = interaction.fields.getTextInputValue('guild_id').trim(); const channelId = interaction.fields.getTextInputValue('channel_id').trim();
-                if (!token || !guildId || !channelId) return interaction.reply({ content: '❌ Điền đầy đủ thông tin.', ephemeral: true });
-                await interaction.deferReply({ ephemeral: true }); const userInfo = await checkUserToken(token, false); if (!userInfo) return interaction.editReply('❌ Token không hợp lệ.');
+                if (!token || !guildId || !channelId) return interaction.reply({ content: '❌ Điền đầy đủ thông tin.', flags: EPHEMERAL });
+                await interaction.deferReply({ flags: EPHEMERAL }); const userInfo = await checkUserToken(token, false); if (!userInfo) return interaction.editReply('❌ Token không hợp lệ.');
                 const userId = interaction.user.id; const connId = `${userId}_sword_${Date.now()}`;
                 const connection = runVoiceConnection(token, userInfo, guildId, channelId, `${guildId}/${channelId}`);
                 if (!userConnections.has(userId)) userConnections.set(userId, []); userConnections.get(userId).push({ id: connId, cancel: connection.cancel, token, name: userInfo, guildId, channelId, userId, type: 'sword' });
@@ -1463,17 +1428,17 @@ client.on(Events.InteractionCreate, async interaction => {
                 await interaction.editReply({ content: `✅ Đã thêm bot **${escapeMarkdown(name)}** vào room <#${channelId}>.` }); return;
             }
             if (modalId === 'tokeninfoModal') {
-                const token = interaction.fields.getTextInputValue('tokenInput').trim(); await interaction.deferReply({ ephemeral: true });
+                const token = interaction.fields.getTextInputValue('tokenInput').trim(); await interaction.deferReply({ flags: EPHEMERAL });
                 try { const bn = await fetchLatestBuildNumber(); const api = new DiscordApi(token, bn); const user = await api.validateToken(); if (!user) { await interaction.editReply('Token không hợp lệ.'); return; } const embed = new EmbedBuilder().setColor(0x57F287).setTitle('Thông tin tài khoản').addFields({ name: 'Tên', value: escapeMarkdown(`${user.username}#${user.discriminator || '0'}`), inline: true }, { name: 'ID', value: user.id, inline: true }, { name: 'Email', value: escapeMarkdown(user.email || 'Không có'), inline: true }, { name: 'Phone', value: user.phone || 'Không có', inline: true }, { name: 'Nitro', value: user.premium_type ? 'Có' : 'Không', inline: true }); await interaction.editReply({ embeds: [embed] }); } catch (e) { await interaction.editReply('Lỗi: ' + e.message); } return;
             }
             if (modalId === 'statusModal') {
-                const token = interaction.fields.getTextInputValue('tokenInput').trim(); await interaction.deferReply({ ephemeral: true });
+                const token = interaction.fields.getTextInputValue('tokenInput').trim(); await interaction.deferReply({ flags: EPHEMERAL });
                 try { const bn = await fetchLatestBuildNumber(); const api = new DiscordApi(token, bn); const user = await api.validateToken(); if (!user) { await interaction.editReply('Token không hợp lệ.'); return; } const completer = new QuestAutocompleter(api, interaction.user.id, client, 'status'); const quests = await completer.fetchQuests(); if (quests.length === 0) { await interaction.editReply('Không có quest nào.'); return; } let desc = ''; for (const q of quests) { const name = getQuestName(q); const type = getTaskType(q) || 'N/A'; const done = getSecondsDone(q) || 0; const total = getSecondsNeeded(q) || 0; const reward = getQuestReward(q); const completed = isCompleted(q) ? '<a:0295_whitetick:1511346285330960444>' : isEnrolled(q) ? '<a:emoji_16:1511386109484077198>' : '⬜'; desc += `${completed} **${escapeMarkdown(name)}** - ${type} (${done}/${total}s) - **${escapeMarkdown(reward)}**\n`; } const embed = new EmbedBuilder().setTitle(`Quests của ${escapeMarkdown(user.username)}`).setDescription(truncate(desc, 4096)).setColor(0x5865F2); await interaction.editReply({ embeds: [embed] }); } catch (e) { await interaction.editReply('Lỗi: ' + e.message); } return;
             }
             if (modalId === 'hypeModal') {
                 const userId = interaction.user.id; const houseId = hypeHouseMap.get(userId); if (!houseId) { await interaction.reply({ content: 'Phiên đã hết hạn.' }); return; }
                 const userToken = interaction.fields.getTextInputValue('userToken').trim(); if (userToken.length < 50) { await interaction.reply({ content: 'Token không hợp lệ!' }); return; }
-                await interaction.deferReply({ ephemeral: true });
+                await interaction.deferReply({ flags: EPHEMERAL });
                 try {
                     const res = await fetch('https://discord.com/api/v9/hypesquad/online', { method: 'POST', headers: { 'Authorization': userToken, 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: JSON.stringify({ house_id: houseId }) });
                     if (res.status === 204) await interaction.editReply(`<a:pnv_legittick:1511377324246040629> Đổi thành công sang **${['','Bravery','Brilliance','Balance'][houseId]}**!`);
@@ -1485,7 +1450,7 @@ client.on(Events.InteractionCreate, async interaction => {
         console.error('❌ Unhandled interaction error:', error);
         try {
             if (interaction.replied || interaction.deferred) await interaction.editReply({ content: '❌ Đã xảy ra lỗi không mong muốn.' });
-            else if (interaction.isRepliable()) await interaction.reply({ content: '❌ Đã xảy ra lỗi không mong muốn.', ephemeral: true });
+            else if (interaction.isRepliable()) await interaction.reply({ content: '❌ Đã xảy ra lỗi không mong muốn.', flags: EPHEMERAL });
         } catch (e) {}
     }
 });
