@@ -1,0 +1,22 @@
+{
+  "name": "discord-bot-science-spoofer",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "discord.js-selfbot-youtsuho-v13": "^3.7.8",
+    "@discordjs/voice": "^0.18.0",
+    "ws": "^8.18.0",
+    "axios": "^1.7.7",
+    "chalk": "^4.1.2",
+    "libsodium-wrappers": "^0.7.15",
+    "opusscript": "^0.1.1"
+  }
+}
