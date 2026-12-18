@@ -831,6 +831,10 @@ const commands = [
         ))
         .addNumberOption(o => o.setName('hours').setDescription('Số giờ Live Idle thực tế (mặc định 5)').setMinValue(0.1).setMaxValue(24))
         .addIntegerOption(o => o.setName('loops').setDescription('Số vòng chạy (mặc định 1)').setMinValue(1).setMaxValue(5)),
+    // >>> NEW: /science - chỉ cần token + cookie
+    new SlashCommandBuilder()
+        .setName('science')
+        .setDescription('Spoof game count + playtime (chỉ cần token + cookie)'),
 ];
 
 // ============================================================
@@ -870,6 +874,7 @@ client.on(Events.InteractionCreate, async interaction => {
                         '<a:yh3_muiten:1535302764823842907> **`/spam`** – Spam bằng user token\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/nhay`** – Spam nhiều tin nhắn + tag\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/bagege`** – Farm cây kiếm (Live Idle 1x) & game count\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/science`** – Spoof game count + playtime (chỉ cần token + cookie)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/stop`** / **`/dung`** – Dừng spam\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/help`** – Hiển thị hướng dẫn này'
                     );
@@ -972,6 +977,53 @@ client.on(Events.InteractionCreate, async interaction => {
                 await interaction.showModal(modal); return;
             }
 
+            // >>> NEW: /science
+            if (cmd === 'science') {
+                const modal = new ModalBuilder()
+                    .setCustomId('scienceModal')
+                    .setTitle('Discord Science Spoofer');
+
+                modal.addComponents(
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('token')
+                            .setLabel('Discord User Token')
+                            .setStyle(TextInputStyle.Paragraph)
+                            .setRequired(true)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('cookie')
+                            .setLabel('Cookie (cf_clearance=...; __dcfduid=...)')
+                            .setStyle(TextInputStyle.Paragraph)
+                            .setRequired(true)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('hours')
+                            .setLabel('Số giờ Live Idle (mặc định 5)')
+                            .setStyle(TextInputStyle.Short)
+                            .setRequired(false)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('game_name')
+                            .setLabel('Tên game Live Idle (tuỳ chọn)')
+                            .setStyle(TextInputStyle.Short)
+                            .setRequired(false)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('fingerprint')
+                            .setLabel('Fingerprint (tuỳ chọn, chỉ cần cho game count)')
+                            .setStyle(TextInputStyle.Short)
+                            .setRequired(false)
+                    )
+                );
+                await interaction.showModal(modal);
+                return;
+            }
+
             if (cmd === 'bagege') {
                 const mode = interaction.options.getString('mode') || 'both';
                 const hours = interaction.options.getNumber('hours') || 5;
@@ -1050,6 +1102,126 @@ client.on(Events.InteractionCreate, async interaction => {
 
         if (interaction.isModalSubmit()) {
             const modalId = interaction.customId;
+
+            // >>> NEW: /science modal
+            if (modalId === 'scienceModal') {
+                try {
+                    const token       = interaction.fields.getTextInputValue('token').trim();
+                    const cookie      = interaction.fields.getTextInputValue('cookie').trim();
+                    const hoursRaw    = interaction.fields.getTextInputValue('hours').trim();
+                    const gameName    = interaction.fields.getTextInputValue('game_name').trim();
+                    const fingerprint = interaction.fields.getTextInputValue('fingerprint').trim();
+
+                    if (!token || !cookie) {
+                        return interaction.reply({ content: '❌ Thiếu Token hoặc Cookie!', ephemeral: true });
+                    }
+
+                    let hours = 5;
+                    if (hoursRaw) {
+                        const parsed = parseFloat(hoursRaw);
+                        if (!isNaN(parsed) && parsed > 0 && parsed <= 24) hours = parsed;
+                    }
+
+                    await interaction.deferReply({ ephemeral: true });
+                    const statusMsg = async (text) => {
+                        try { await interaction.editReply({ content: text }); } catch (_) {}
+                    };
+
+                    await statusMsg('⏳ Đang xác thực token và lấy analytics token...');
+
+                    let analyticsToken, userData;
+                    try {
+                        const res = await scienceReadAnalyticsToken(token);
+                        analyticsToken = res.analyticsToken;
+                        userData = res.user;
+                    } catch (err) {
+                        return interaction.editReply({ content: `❌ ${err.message}` });
+                    }
+
+                    const username = userData.global_name || userData.username || 'Unknown';
+                    await statusMsg(`⏳ **${escapeMarkdown(username)}** · Đang tải danh sách game...`);
+
+                    const games = (await loadScienceGames()).slice(0, 10000);
+                    if (!games.length) {
+                        return interaction.editReply({ content: `❌ Không tải được danh sách game tại: ${SCIENCE_GAMES_FILE}` });
+                    }
+
+                    const hb  = crypto.randomUUID();
+                    const sig = crypto.randomUUID();
+                    const superProps = await buildScienceSuperProps(sig, hb);
+                    const sessionObj = { heartbeat_session: hb, launch_signature: sig, super_props: superProps };
+
+                    const scienceClient = new ScienceClient(token, cookie, fingerprint, analyticsToken, sessionObj);
+                    const spoofer       = new ScienceSpoofer(scienceClient);
+
+                    // Xác định game Live Idle
+                    let targetGame = games[0];
+                    if (gameName) {
+                        const kw = gameName.toLowerCase().trim();
+                        const found = games.find(g =>
+                            g.name.toLowerCase() === kw ||
+                            g.name.toLowerCase().includes(kw) ||
+                            (g.exe || '').toLowerCase().includes(kw)
+                        );
+                        if (found) {
+                            targetGame = found;
+                        } else {
+                            const exeName = kw.endsWith('.exe') ? gameName : `${gameName}.exe`;
+                            targetGame = { id: '356875221078245376', name: gameName, exe: exeName };
+                            await statusMsg(`⚠️ Không thấy "${gameName}" trong games.json, dùng tạm ID Minecraft + exe ${exeName}`);
+                        }
+                    }
+
+                    // ---- Live Idle 1x ----
+                    await statusMsg(`⚔️ Bắt đầu Live Idle cho **${targetGame.name}** trong **${hours}h**...`);
+                    const okLive = await runLiveIdle(scienceClient, targetGame, hours, statusMsg, username);
+                    if (!okLive) return;
+
+                    // ---- Game Count ----
+                    await statusMsg(`🎮 Bắt đầu Game Count cho ${games.length} games...`);
+                    let lastEdit = 0;
+                    const okCount = await spoofer.run(
+                        games,
+                        (g) => scienceClient.buildSession(g, 60 * 1000),
+                        async ({ requestNo, sentOk, total, status, aborted }) => {
+                            if (status === 401 || status === 403) {
+                                await statusMsg(`❌ [${status}] Authorization denied / Cloudflare chặn.`);
+                                return;
+                            }
+                            const now = Date.now();
+                            if (aborted || requestNo % 10 === 0 || sentOk === total || now - lastEdit > 5000) {
+                                lastEdit = now;
+                                await statusMsg(`⏳ **${escapeMarkdown(username)}** Game Count: ${sentOk}/${total} games (Batch ${requestNo})`);
+                            }
+                        }
+                    );
+
+                    if (okCount < games.length) {
+                        await statusMsg(`⚠️ Dừng giữa chừng: ${okCount}/${games.length} games.`);
+                        return;
+                    }
+
+                    const doneEmbed = new EmbedBuilder()
+                        .setTitle('✅ Science Spoofer hoàn tất')
+                        .setColor(0x00FF00)
+                        .addFields(
+                            { name: 'Tài khoản',        value: escapeMarkdown(username), inline: true },
+                            { name: 'Số giờ Live Idle', value: `${hours}h`,               inline: true },
+                            { name: 'Game Live Idle',   value: targetGame.name,           inline: true },
+                            { name: 'Tổng game count',  value: `${games.length}`,         inline: true }
+                        )
+                        .setFooter({ text: 'Chờ 24-48h để Discord đồng bộ cây kiếm' });
+
+                    try { await interaction.editReply({ content: null, embeds: [doneEmbed] }); } catch (_) {}
+                } catch (e) {
+                    console.error('❌ Lỗi scienceModal:', e);
+                    try {
+                        if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi: ${e.message}` });
+                        else await interaction.reply({ content: `❌ Lỗi: ${e.message}`, ephemeral: true });
+                    } catch (_) {}
+                }
+                return;
+            }
 
             if (modalId === 'bagegeModal') {
                 try {
