@@ -30,12 +30,14 @@ if (!BOT_TOKEN) {
     process.exit(1);
 }
 
+const EPHEMERAL = 64;
+
 // ============================================================
 // CONSTANTS & SHARED HELPERS
 // ============================================================
 const GATEWAY_URL = 'wss://gateway.discord.gg/?v=9&encoding=json';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-function escapeMarkdown(text) { if (!text) return ''; return text.replace(/\*/g, '∗').replace(/_/g, '＿'); }
+function escapeMarkdown(text) { if (!text) return ''; return String(text).replace(/\*/g, '∗').replace(/_/g, '＿'); }
 function truncate(str, maxLen = 1000) { if (!str) return ''; return str.length <= maxLen ? str : str.substring(0, maxLen - 3) + '...'; }
 function truncateLinesSafe(str, maxLen = 1000) {
     if (!str) return ''; if (str.length <= maxLen) return str;
@@ -49,6 +51,14 @@ async function checkUserToken(token, isBot = false) {
         if (res.status === 200) return res.data.global_name || res.data.username || 'Unknown';
         return null;
     } catch { return null; }
+}
+function cleanToken(raw) {
+    if (!raw) return '';
+    return String(raw).trim()
+        .replace(/^["']|["']$/g, '')
+        .replace(/^Bearer\s+/i, '')
+        .replace(/^Bot\s+/i, '')
+        .trim();
 }
 
 // ============================================================
@@ -140,53 +150,142 @@ function runVoiceConnection(token, displayName, guildId, channelId, voiceName) {
 }
 
 // ============================================================
-// ORB QUEST FARMER CONSTANTS & HELPERS
+// ORB QUEST FARMER CONSTANTS & HELPERS (FIXED)
 // ============================================================
-const apiBase = "https://discord.com/api/v9"; const PROGRESS_INTERVAL = 2000; const autoAccept = true;
-const CONCURRENT_QUESTS = true; const REQUEST_TIMEOUT = 30000;
+const apiBase = "https://discord.com/api/v9";
+const PROGRESS_INTERVAL = 2000;
+const autoAccept = true;
+const CONCURRENT_QUESTS = true;
+const REQUEST_TIMEOUT = 30000;
 const DASHBOARD_UPDATE_INTERVAL = 5000; 
 const GIF_URL = "https://cdn.discordapp.com/attachments/1497462771271336051/1533829815029862450/copy_7E2D8EB1-6ED1-4764-8F31-AAE3C5FAE32A.gif";
 const supportedTasks = [ "WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY", "WATCH_VIDEO_ON_MOBILE" ];
+const QUEST_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9253 Chrome/148.0.7778.280 Electron/42.7.1 Safari/537.36";
 
 async function fetchLatestBuildNumber() {
-    const fallback = 504649; const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 15000);
+    const fallback = 594031;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-        const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36";
-        const res = await fetch("https://discord.com/app", { headers: { "User-Agent": ua }, signal: controller.signal });
+        const res = await fetch("https://discord.com/app", { headers: { "User-Agent": QUEST_UA }, signal: controller.signal });
         clearTimeout(timeout);
         if (!res.ok) return fallback;
         const text = await res.text();
         const envMatch = text.match(/GLOBAL_ENV\s*=\s*({.*?});/);
-        if (envMatch) { try { const env = JSON.parse(envMatch[1]); if (env.buildNumber) return parseInt(env.buildNumber); } catch {} }
+        if (envMatch) {
+            try {
+                const env = JSON.parse(envMatch[1]);
+                if (env.buildNumber) return parseInt(env.buildNumber, 10);
+            } catch {}
+        }
         const scripts = [...text.matchAll(/src="\/assets\/([^"]+\.js)"/g)].map(m => m[1]);
         for (const asset of scripts.slice(-10).reverse()) {
             try {
                 const url = `https://discord.com/assets/${asset}`;
-                const assetRes = await fetch(url, { headers: { "User-Agent": ua } });
+                const assetRes = await fetch(url, { headers: { "User-Agent": QUEST_UA } });
                 const body = await assetRes.text();
                 const m = body.match(/buildNumber["\s:]+["\s]*(\d{5,7})/);
-                if (m) return parseInt(m[1]);
+                if (m) return parseInt(m[1], 10);
             } catch {}
         }
         return fallback;
-    } catch (err) { clearTimeout(timeout); return fallback; }
+    } catch {
+        clearTimeout(timeout);
+        return fallback;
+    }
 }
+
 function makeSuperProperties(buildNumber) {
-    const obj = { "os": "Windows", "browser": "Discord Client", "release_channel": "stable", "client_version": "1.0.9175", "os_version": "10.0.26100", "os_arch": "x64", "app_arch": "x64", "system_locale": "en-US", "browser_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36", "browser_version": "32.2.7", "client_build_number": buildNumber, "native_build_number": 59498, "client_event_source": null };
+    const bn = Number.isFinite(Number(buildNumber)) && Number(buildNumber) > 0 ? Number(buildNumber) : 594031;
+    const obj = {
+        "os": "Windows",
+        "browser": "Discord Client",
+        "release_channel": "stable",
+        "client_version": "1.0.9253",
+        "os_version": "10.0.26200",
+        "os_arch": "x64",
+        "app_arch": "x64",
+        "system_locale": "en-US",
+        "has_client_mods": false,
+        "browser_user_agent": QUEST_UA,
+        "browser_version": "42.7.1",
+        "os_sdk_version": "26200",
+        "client_build_number": bn,
+        "native_build_number": 88414,
+        "client_event_source": null
+    };
     return Buffer.from(JSON.stringify(obj)).toString("base64");
 }
+
 class DiscordApi {
     constructor(token, buildNumber) {
-        this.token = token; const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36";
+        this.token = cleanToken(token);
         const sp = makeSuperProperties(buildNumber);
-        this.headers = { "Authorization": token, "Content-Type": "application/json", "Accept": "*/*", "Accept-Language": "en-US", "User-Agent": ua, "X-Super-Properties": sp, "X-Discord-Locale": "en-US", "Origin": "https://discord.com", "Referer": "https://discord.com/channels/@me" };
+        this.headers = {
+            "Authorization": this.token,
+            "Content-Type": "application/json",
+            "Accept": "*/*",
+            "Accept-Language": "en-US",
+            "User-Agent": QUEST_UA,
+            "X-Super-Properties": sp,
+            "X-Discord-Locale": "en-US",
+            "X-Debug-Options": "bugReporterEnabled",
+            "Origin": "https://discord.com",
+            "Referer": "https://discord.com/channels/@me"
+        };
     }
-    async get(path) { const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT); try { return await fetch(`${apiBase}${path}`, { headers: this.headers, signal: controller.signal }); } finally { clearTimeout(timeout); } }
-    async post(path, payload = null) { const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT); try { return await fetch(`${apiBase}${path}`, { method: "POST", headers: this.headers, body: payload ? JSON.stringify(payload) : null, signal: controller.signal }); } finally { clearTimeout(timeout); } }
-    async validateToken() { try { const res = await this.get("/users/@me"); if (res.status === 200) { const user = await res.json(); return user; } return null; } catch { return null; } }
+    async get(path) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+        try {
+            return await fetch(`${apiBase}${path}`, { headers: this.headers, signal: controller.signal });
+        } finally { clearTimeout(timeout); }
+    }
+    async post(path, payload = null) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+        try {
+            return await fetch(`${apiBase}${path}`, {
+                method: "POST",
+                headers: this.headers,
+                body: payload ? JSON.stringify(payload) : null,
+                signal: controller.signal
+            });
+        } finally { clearTimeout(timeout); }
+    }
+    async validateToken() {
+        try {
+            const res = await this.get("/users/@me");
+            if (res.status === 200) return await res.json();
+            return null;
+        } catch { return null; }
+    }
 }
+
 function getVal(d, ...keys) { if (!d) return null; for (const k of keys) if (k in d) return d[k]; return null; }
-function getTaskConfig(quest) { const cfg = quest["config"] || {}; return getVal(cfg, "taskConfig", "task_config", "taskConfigV2", "task_config_v2"); }
+
+// FIX: ưu tiên taskConfigV2/task_config_v2 vì taskConfig/task_config thường rỗng {}
+function getTaskConfig(quest) {
+    const cfg = quest["config"] || {};
+    const keys = ["taskConfigV2", "task_config_v2", "taskConfig", "task_config"];
+    for (const k of keys) {
+        const v = cfg[k];
+        if (v && typeof v === "object" && v["tasks"]) {
+            const tasks = v["tasks"];
+            if (Array.isArray(tasks)) {
+                if (tasks.length > 0) return v;
+            } else if (typeof tasks === "object" && Object.keys(tasks).length > 0) {
+                return v;
+            }
+        }
+    }
+    for (const k of keys) {
+        const v = cfg[k];
+        if (v && typeof v === "object" && v["tasks"]) return v;
+    }
+    return null;
+}
+
 function getQuestName(quest) {
     const cfg = quest["config"] || {}; const msgs = cfg["messages"] || {};
     const name = getVal(msgs, "questName", "quest_name"); if (name) return name.trim();
@@ -202,31 +301,371 @@ function getQuestReward(quest) {
     const names = rewards.map(r => { const rMsgs = r["messages"] || {}; return getVal(rMsgs, "name", "name_with_article", "nameWithArticle") || getVal(r, "name", "title") || ""; }).filter(Boolean);
     return names.length ? names.join(" + ") : "Vật phẩm trong game";
 }
-function getExpiresAt(quest) { return getVal(quest["config"] || {}, "expiresAt", "expires_at"); }
+function getExpiresAt(quest) {
+    const cfg = quest["config"] || {};
+    return getVal(cfg, "expiresAt", "expires_at") || getVal(quest, "expiresAt", "expires_at");
+}
 function getUserStatus(quest) { const us = getVal(quest, "userStatus", "user_status"); return (us && typeof us === "object") ? us : {}; }
-function isCompletable(quest) { const expires = getExpiresAt(quest); if (expires && new Date(expires) <= new Date()) return false; const tc = getTaskConfig(quest); if (!tc || !tc["tasks"]) return false; return supportedTasks.some(t => tc["tasks"][t] !== undefined); }
+
+function getTaskType(quest) {
+    const tc = getTaskConfig(quest);
+    if (!tc || !tc["tasks"]) return null;
+    const tasks = tc["tasks"];
+    if (Array.isArray(tasks)) {
+        for (const t of supportedTasks) {
+            if (tasks.some(item => item && (item.type === t || item.taskType === t || item.name === t))) return t;
+        }
+        return null;
+    }
+    for (const t of supportedTasks) {
+        if (tasks[t] != null) return t;
+    }
+    return null;
+}
+
+function isCompletable(quest) {
+    const expires = getExpiresAt(quest);
+    if (expires) {
+        const d = new Date(expires);
+        if (!isNaN(d.getTime()) && d <= new Date()) return false;
+    }
+    const tc = getTaskConfig(quest);
+    if (!tc || !tc["tasks"]) return false;
+    return getTaskType(quest) !== null;
+}
+
 function isEnrolled(quest) { return !!getVal(getUserStatus(quest), "enrolledAt", "enrolled_at"); }
 function isCompleted(quest) { return !!getVal(getUserStatus(quest), "completedAt", "completed_at"); }
-function getTaskType(quest) { const tc = getTaskConfig(quest); if (!tc || !tc["tasks"]) return null; for (const t of supportedTasks) if (tc["tasks"][t] !== undefined) return t; return null; }
-function getSecondsNeeded(quest) { const tc = getTaskConfig(quest); const type = getTaskType(quest); return (tc && type) ? (tc["tasks"][type]["target"] || 0) : 0; }
-function getSecondsDone(quest) { const type = getTaskType(quest); if (!type) return 0; const progress = getUserStatus(quest)["progress"] || {}; return progress[type] ? (progress[type]["value"] || 0) : 0; }
+
+function getSecondsNeeded(quest) {
+    const tc = getTaskConfig(quest);
+    const type = getTaskType(quest);
+    if (!tc || !tc["tasks"] || !type) return 0;
+    const tasks = tc["tasks"];
+    if (Array.isArray(tasks)) {
+        const item = tasks.find(x => x && (x.type === type || x.taskType === type || x.name === type));
+        return Number(item?.target || 0);
+    }
+    return Number(tasks[type]?.target || 0);
+}
+
+function getSecondsDone(quest) {
+    const type = getTaskType(quest);
+    if (!type) return 0;
+    const progress = getUserStatus(quest)["progress"] || {};
+    return progress[type] ? Number(progress[type]["value"] || 0) : 0;
+}
 
 class QuestAutocompleter {
     constructor(api, userId, client, sessionId, parentSessionId = null) {
-        this.api = api; this.userId = userId; this.client = client; this.sessionId = sessionId; this.parentSessionId = parentSessionId || sessionId;
-        this.completedQuestIds = new Set(); this.sessionCompleted = 0; this.stopRequested = false; this.quests = []; this.onUpdate = null; this._isActive = true;
+        this.api = api;
+        this.userId = userId;
+        this.client = client;
+        this.sessionId = sessionId;
+        this.parentSessionId = parentSessionId || sessionId;
+        this.completedQuestIds = new Set();
+        this.enrolledIds = new Set(); // FIX: lưu local các quest vừa enroll thành công
+        this.sessionCompleted = 0;
+        this.stopRequested = false;
+        this.quests = [];
+        this.onUpdate = null;
+        this._isActive = true;
     }
-    isStopped() { return !this._isActive || stopFlagsSession.get(this.parentSessionId) === true || stopFlagsSession.get(this.sessionId) === true || this.stopRequested; }
-    async fetchQuests() { if (this.isStopped()) return []; try { const res = await this.api.get("/quests/@me"); if (res.status === 200) { const data = await res.json(); return data?.quests || (Array.isArray(data) ? data : []); } else if (res.status === 429) { const body = await res.json(); const retryAfter = body["retry_after"] || 10; await sleep(retryAfter * 1000); return this.fetchQuests(); } return []; } catch (e) { return []; } }
-    async enrollQuest(quest) { const qid = quest["id"]; const maxRetries = 3; let backoff = 3000; for (let attempt = 1; attempt <= maxRetries; attempt++) { if (this.isStopped()) return false; try { const payload = { location: 11, is_targeted: false, metadata_raw: null, metadata_sealed: null, traffic_metadata_raw: quest["traffic_metadata_raw"] || null, traffic_metadata_sealed: quest["traffic_metadata_sealed"] || null }; const res = await this.api.post(`/quests/${qid}/enroll`, payload); if ([200, 201, 204].includes(res.status)) return true; if (res.status === 429) { const body = await res.json(); const wait = (body["retry_after"] || 5) * 1000 + 1000; await sleep(wait); continue; } if (attempt === maxRetries) return false; await sleep(backoff); backoff *= 1.5; } catch (e) { if (attempt === maxRetries) return false; await sleep(backoff); backoff *= 1.5; } } return false; }
-    async autoAcceptQuests(quests) { if (!autoAccept || this.isStopped()) return quests; let unaccepted = quests.filter(q => !isEnrolled(q) && !isCompleted(q) && isCompletable(q)); if (unaccepted.length === 0) return quests; const acceptedIds = new Set(); for (const q of unaccepted) { if (this.isStopped()) break; const success = await this.enrollQuest(q); if (success) acceptedIds.add(q["id"]); await sleep(2000 + Math.random() * 2000); } const updatedQuests = await this.fetchQuests(); const stillPending = updatedQuests.filter(q => acceptedIds.has(q["id"]) && !isEnrolled(q) && !isCompleted(q)); if (stillPending.length > 0) { for (const q of stillPending) { if (this.isStopped()) break; await this.enrollQuest(q); await sleep(3000); } return this.fetchQuests(); } return updatedQuests; }
-    async claimReward(quest) { const qid = quest["id"]; await sleep(10000); for (let attempt = 1; attempt <= 5; attempt++) { try { const checkRes = await this.api.get(`/quests/${qid}`); if (checkRes.status === 200) { const questData = await checkRes.json(); if (!isCompleted(questData)) { await sleep(5000); continue; } } const res = await this.api.post(`/quests/${qid}/claim-reward`, {}); if (res.status === 200) return true; else if (res.status === 429) { const body = await res.json(); const retryAfter = body["retry_after"] || 5; await sleep(retryAfter * 1000); continue; } else { if ((res.status === 400 || res.status === 403) && attempt < 5) { await sleep(5000); continue; } return false; } } catch (e) { if (attempt < 5) { await sleep(5000); continue; } return false; } } return false; }
-    updateQuestProgress(qid, done) { const quest = this.quests.find(q => q.id === qid); if (quest) quest.done = Math.min(quest.needed || 0, done); }
-    markQuestDone(qid) { const quest = this.quests.find(q => q.id === qid); if (quest) quest.done = quest.needed || 0; }
-    async completeVideo(quest) { const qid = quest["id"]; const secNeeded = Math.max(0, getSecondsNeeded(quest) || 0); let secDone = Math.min(secNeeded, getSecondsDone(quest) || 0); while (secDone < secNeeded) { if (this.isStopped()) return; try { const res = await this.api.post(`/quests/${qid}/video-progress`, { "timestamp": secDone + (PROGRESS_INTERVAL/1000) + Math.random() * 0.5 }); if (res.status === 200) { const body = await res.json(); const prog = body["progress"] || {}; const taskType = getTaskType(quest); if (prog[taskType] && typeof prog[taskType]["value"] === "number") secDone = Math.min(secNeeded, prog[taskType]["value"]); this.updateQuestProgress(qid, secDone); if (body["completed_at"] || secDone >= secNeeded) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } else if (res.status === 429) { const body = await res.json(); const wait = (body["retry_after"] || 5) * 1000 + 1000; await sleep(wait); continue; } else { const checkRes = await this.api.get(`/quests/${qid}`); if (checkRes.status === 200) { const questData = await checkRes.json(); if (isCompleted(questData)) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } await sleep(5000); continue; } } catch (e) { await sleep(5000); } await sleep(PROGRESS_INTERVAL); if (this.onUpdate) this.onUpdate(); } try { await this.api.post(`/quests/${qid}/video-progress`, { "timestamp": secNeeded }); } catch {} await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); }
-    async completeHeartbeat(quest) { const qid = quest["id"]; const taskType = getTaskType(quest); const secNeeded = Math.max(0, getSecondsNeeded(quest) || 0); let secDone = Math.min(secNeeded, getSecondsDone(quest) || 0); const pid = Math.floor(Math.random() * 29000) + 1000; const streamKey = taskType.includes("STREAM") ? `call:0:${pid}` : "call:0:1"; while (secDone < secNeeded) { if (this.isStopped()) return; try { const res = await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": false }); if (res.status === 200) { const body = await res.json(); const prog = body["progress"] || {}; if (prog[taskType]) secDone = Math.min(secNeeded, prog[taskType]["value"] || 0); this.updateQuestProgress(qid, secDone); if (body["completed_at"] || secDone >= secNeeded) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } else if (res.status === 429) { const body = await res.json(); const wait = (body["retry_after"] || 10) * 1000 + 1000; await sleep(wait); continue; } else { const checkRes = await this.api.get(`/quests/${qid}`); if (checkRes.status === 200) { const questData = await checkRes.json(); if (isCompleted(questData)) { await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); return; } } await sleep(10000); continue; } } catch (e) { await sleep(10000); } await sleep(PROGRESS_INTERVAL); if (this.onUpdate) this.onUpdate(); } try { await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": true }); } catch {} await this.claimReward(quest); this.sessionCompleted++; this.markQuestDone(qid); if (this.onUpdate) this.onUpdate(); }
-    async processQuest(quest) { const qid = quest["id"]; const taskType = getTaskType(quest); if (!taskType || this.completedQuestIds.has(qid) || this.isStopped()) return; if (["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE"].includes(taskType)) await this.completeVideo(quest); else await this.completeHeartbeat(quest); this.completedQuestIds.add(qid); }
-    async processAllQuests() { if (this.isStopped()) return; let quests = await this.fetchQuests(); if (quests.length === 0) { this.quests = []; if (this.onUpdate) this.onUpdate(); this._isActive = false; return; } quests = await this.autoAcceptQuests(quests); const actionable = quests.filter(q => isEnrolled(q) && !isCompleted(q) && isCompletable(q) && !this.completedQuestIds.has(q["id"])); if (actionable.length === 0) { this.quests = []; if (this.onUpdate) this.onUpdate(); this._isActive = false; return; } this.quests = actionable.map(q => ({ id: q["id"], name: escapeMarkdown(getQuestName(q)), reward: escapeMarkdown(getQuestReward(q)), type: getTaskType(q), needed: getSecondsNeeded(q) || 0, done: getSecondsDone(q) || 0, status: 'running' })); if (this.onUpdate) this.onUpdate(); if (CONCURRENT_QUESTS) await Promise.all(actionable.map(q => this.processQuest(q))); else for (const q of actionable) { if (this.isStopped()) break; await this.processQuest(q); await sleep(2000); } this._isActive = false; if (this.onUpdate) this.onUpdate(); }
+    isStopped() {
+        return !this._isActive || stopFlagsSession.get(this.parentSessionId) === true || stopFlagsSession.get(this.sessionId) === true || this.stopRequested;
+    }
+    isQuestEnrolled(quest) {
+        return isEnrolled(quest) || this.enrolledIds.has(quest["id"]);
+    }
+
+    async fetchQuests() {
+        if (this.isStopped()) return [];
+        try {
+            const res = await this.api.get("/quests/@me");
+            if (res.status === 200) {
+                const data = await res.json();
+                const raw = data?.quests ?? (Array.isArray(data) ? data : (data && typeof data === "object" ? Object.values(data) : []));
+                return Array.isArray(raw) ? raw : Object.values(raw || {});
+            } else if (res.status === 429) {
+                const body = await res.json().catch(() => ({}));
+                const retryAfter = body["retry_after"] || 10;
+                await sleep(retryAfter * 1000);
+                return this.fetchQuests();
+            }
+            return [];
+        } catch { return []; }
+    }
+
+    async enrollQuest(quest) {
+        const qid = quest["id"];
+        const cfg = quest["config"] || {};
+        const maxRetries = 3;
+        let backoff = 3000;
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            if (this.isStopped()) return false;
+            try {
+                const payload = {
+                    location: 11,
+                    is_targeted: !!quest["is_targeted"],
+                    metadata_raw: quest["metadata_raw"] ?? cfg["metadata_raw"] ?? null,
+                    metadata_sealed: quest["metadata_sealed"] ?? cfg["metadata_sealed"] ?? null,
+                    traffic_metadata_raw: quest["traffic_metadata_raw"] ?? cfg["traffic_metadata_raw"] ?? null,
+                    traffic_metadata_sealed: quest["traffic_metadata_sealed"] ?? cfg["traffic_metadata_sealed"] ?? null
+                };
+                const res = await this.api.post(`/quests/${qid}/enroll`, payload);
+                if ([200, 201, 202, 204].includes(res.status)) {
+                    this.enrolledIds.add(qid);
+                    return true;
+                }
+                if (res.status === 400) {
+                    const text = await res.text().catch(() => '');
+                    if (/already|enrolled/i.test(text)) {
+                        this.enrolledIds.add(qid);
+                        return true;
+                    }
+                }
+                if (res.status === 429) {
+                    const body = await res.json().catch(() => ({}));
+                    const wait = (body["retry_after"] || 5) * 1000 + 1000;
+                    await sleep(wait);
+                    continue;
+                }
+                if (attempt === maxRetries) return false;
+                await sleep(backoff);
+                backoff *= 1.5;
+            } catch {
+                if (attempt === maxRetries) return false;
+                await sleep(backoff);
+                backoff *= 1.5;
+            }
+        }
+        return false;
+    }
+
+    async autoAcceptQuests(quests) {
+        if (!autoAccept || this.isStopped()) return quests;
+        const unaccepted = quests.filter(q => !this.isQuestEnrolled(q) && !isCompleted(q) && isCompletable(q));
+        if (unaccepted.length === 0) return quests;
+        const acceptedIds = new Set();
+        for (const q of unaccepted) {
+            if (this.isStopped()) break;
+            const success = await this.enrollQuest(q);
+            if (success) acceptedIds.add(q["id"]);
+            await sleep(1000 + Math.random() * 1000);
+        }
+        const updatedQuests = await this.fetchQuests();
+        const stillPending = updatedQuests.filter(q => acceptedIds.has(q["id"]) && !this.isQuestEnrolled(q) && !isCompleted(q));
+        if (stillPending.length > 0) {
+            for (const q of stillPending) {
+                if (this.isStopped()) break;
+                await this.enrollQuest(q);
+                await sleep(1500);
+            }
+            return this.fetchQuests();
+        }
+        return updatedQuests;
+    }
+
+    async claimReward(quest) {
+        const qid = quest["id"];
+        await sleep(10000);
+        for (let attempt = 1; attempt <= 5; attempt++) {
+            try {
+                const checkRes = await this.api.get(`/quests/${qid}`);
+                if (checkRes.status === 200) {
+                    const questData = await checkRes.json();
+                    if (!isCompleted(questData)) { await sleep(5000); continue; }
+                }
+                const res = await this.api.post(`/quests/${qid}/claim-reward`, {});
+                if (res.status === 200) return true;
+                else if (res.status === 429) {
+                    const body = await res.json().catch(() => ({}));
+                    const retryAfter = body["retry_after"] || 5;
+                    await sleep(retryAfter * 1000);
+                    continue;
+                } else {
+                    if ((res.status === 400 || res.status === 403) && attempt < 5) { await sleep(5000); continue; }
+                    return false;
+                }
+            } catch {
+                if (attempt < 5) { await sleep(5000); continue; }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    updateQuestProgress(qid, done) {
+        const quest = this.quests.find(q => q.id === qid);
+        if (quest) quest.done = Math.min(quest.needed || 0, done);
+    }
+    markQuestDone(qid) {
+        const quest = this.quests.find(q => q.id === qid);
+        if (quest) quest.done = quest.needed || 0;
+    }
+
+    async completeVideo(quest) {
+        const qid = quest["id"];
+        const secNeeded = Math.max(0, getSecondsNeeded(quest) || 0);
+        let secDone = Math.min(secNeeded, getSecondsDone(quest) || 0);
+        while (secDone < secNeeded) {
+            if (this.isStopped()) return;
+            try {
+                const res = await this.api.post(`/quests/${qid}/video-progress`, { "timestamp": secDone + (PROGRESS_INTERVAL / 1000) + Math.random() * 0.5 });
+                if (res.status === 200) {
+                    const body = await res.json();
+                    const prog = body["progress"] || {};
+                    const taskType = getTaskType(quest);
+                    if (prog[taskType] && typeof prog[taskType]["value"] === "number") secDone = Math.min(secNeeded, prog[taskType]["value"]);
+                    this.updateQuestProgress(qid, secDone);
+                    if (body["completed_at"] || secDone >= secNeeded) {
+                        await this.claimReward(quest);
+                        this.sessionCompleted++;
+                        this.markQuestDone(qid);
+                        if (this.onUpdate) this.onUpdate();
+                        return;
+                    }
+                } else if (res.status === 429) {
+                    const body = await res.json().catch(() => ({}));
+                    const wait = (body["retry_after"] || 5) * 1000 + 1000;
+                    await sleep(wait);
+                    continue;
+                } else {
+                    const checkRes = await this.api.get(`/quests/${qid}`);
+                    if (checkRes.status === 200) {
+                        const questData = await checkRes.json();
+                        if (isCompleted(questData)) {
+                            await this.claimReward(quest);
+                            this.sessionCompleted++;
+                            this.markQuestDone(qid);
+                            if (this.onUpdate) this.onUpdate();
+                            return;
+                        }
+                    }
+                    await sleep(5000);
+                    continue;
+                }
+            } catch { await sleep(5000); }
+            await sleep(PROGRESS_INTERVAL);
+            if (this.onUpdate) this.onUpdate();
+        }
+        try { await this.api.post(`/quests/${qid}/video-progress`, { "timestamp": secNeeded }); } catch {}
+        await this.claimReward(quest);
+        this.sessionCompleted++;
+        this.markQuestDone(qid);
+        if (this.onUpdate) this.onUpdate();
+    }
+
+    async completeHeartbeat(quest) {
+        const qid = quest["id"];
+        const taskType = getTaskType(quest);
+        const secNeeded = Math.max(0, getSecondsNeeded(quest) || 0);
+        let secDone = Math.min(secNeeded, getSecondsDone(quest) || 0);
+        const pid = Math.floor(Math.random() * 29000) + 1000;
+        const streamKey = taskType && taskType.includes("STREAM") ? `call:0:${pid}` : "call:0:1";
+        while (secDone < secNeeded) {
+            if (this.isStopped()) return;
+            try {
+                const res = await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": false });
+                if (res.status === 200) {
+                    const body = await res.json();
+                    const prog = body["progress"] || {};
+                    if (prog[taskType]) secDone = Math.min(secNeeded, prog[taskType]["value"] || 0);
+                    this.updateQuestProgress(qid, secDone);
+                    if (body["completed_at"] || secDone >= secNeeded) {
+                        await this.claimReward(quest);
+                        this.sessionCompleted++;
+                        this.markQuestDone(qid);
+                        if (this.onUpdate) this.onUpdate();
+                        return;
+                    }
+                } else if (res.status === 429) {
+                    const body = await res.json().catch(() => ({}));
+                    const wait = (body["retry_after"] || 10) * 1000 + 1000;
+                    await sleep(wait);
+                    continue;
+                } else {
+                    const checkRes = await this.api.get(`/quests/${qid}`);
+                    if (checkRes.status === 200) {
+                        const questData = await checkRes.json();
+                        if (isCompleted(questData)) {
+                            await this.claimReward(quest);
+                            this.sessionCompleted++;
+                            this.markQuestDone(qid);
+                            if (this.onUpdate) this.onUpdate();
+                            return;
+                        }
+                    }
+                    await sleep(10000);
+                    continue;
+                }
+            } catch { await sleep(10000); }
+            await sleep(PROGRESS_INTERVAL);
+            if (this.onUpdate) this.onUpdate();
+        }
+        try { await this.api.post(`/quests/${qid}/heartbeat`, { "stream_key": streamKey, "terminal": true }); } catch {}
+        await this.claimReward(quest);
+        this.sessionCompleted++;
+        this.markQuestDone(qid);
+        if (this.onUpdate) this.onUpdate();
+    }
+
+    async processQuest(quest) {
+        const qid = quest["id"];
+        const taskType = getTaskType(quest);
+        if (!taskType || this.completedQuestIds.has(qid) || this.isStopped()) return;
+        if (!this.isQuestEnrolled(quest)) {
+            const ok = await this.enrollQuest(quest);
+            if (!ok) return;
+        }
+        if (["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE"].includes(taskType)) await this.completeVideo(quest);
+        else await this.completeHeartbeat(quest);
+        this.completedQuestIds.add(qid);
+    }
+
+    async processAllQuests() {
+        if (this.isStopped()) return;
+        let quests = await this.fetchQuests();
+        if (quests.length === 0) {
+            this.quests = [];
+            if (this.onUpdate) this.onUpdate();
+            this._isActive = false;
+            return;
+        }
+        quests = await this.autoAcceptQuests(quests);
+        const actionable = quests.filter(q =>
+            this.isQuestEnrolled(q) &&
+            !isCompleted(q) &&
+            isCompletable(q) &&
+            !this.completedQuestIds.has(q["id"])
+        );
+        if (actionable.length === 0) {
+            this.quests = [];
+            if (this.onUpdate) this.onUpdate();
+            this._isActive = false;
+            return;
+        }
+        this.quests = actionable.map(q => ({
+            id: q["id"],
+            name: escapeMarkdown(getQuestName(q)),
+            reward: escapeMarkdown(getQuestReward(q)),
+            type: getTaskType(q),
+            needed: getSecondsNeeded(q) || 0,
+            done: getSecondsDone(q) || 0,
+            status: 'running'
+        }));
+        if (this.onUpdate) this.onUpdate();
+        if (CONCURRENT_QUESTS) await Promise.all(actionable.map(q => this.processQuest(q)));
+        else {
+            for (const q of actionable) {
+                if (this.isStopped()) break;
+                await this.processQuest(q);
+                await sleep(2000);
+            }
+        }
+        this._isActive = false;
+        if (this.onUpdate) this.onUpdate();
+    }
 }
 
 // ============================================================
@@ -368,9 +807,7 @@ class ScienceClient {
         this._seq = 0;
     }
 
-    nextSeq() {
-        return ++this._seq;
-    }
+    nextSeq() { return ++this._seq; }
 
     buildLaunch(game) {
         const now = Date.now();
@@ -489,9 +926,7 @@ class ScienceClient {
 }
 
 class ScienceSpoofer {
-    constructor(client) {
-        this.client = client;
-    }
+    constructor(client) { this.client = client; }
 
     async run(games, buildEventsFn, onProgress) {
         const total = games.length;
@@ -502,14 +937,11 @@ class ScienceSpoofer {
             requestNo++;
             const chunk = games.slice(i, i + SCIENCE_BATCH_SIZE);
             const events = [];
-            for (const game of chunk) {
-                events.push(...buildEventsFn(game));
-            }
+            for (const game of chunk) events.push(...buildEventsFn(game));
 
             const status = await this.client.post(events);
-            if (status === 204) {
-                sentOk += chunk.length;
-            } else if (status === 401 || status === 403) {
+            if (status === 204) sentOk += chunk.length;
+            else if (status === 401 || status === 403) {
                 if (onProgress) onProgress({ requestNo, sentOk, total, status, aborted: true });
                 return sentOk;
             }
@@ -638,10 +1070,7 @@ async function spamLoop(token, channelId, messages, tags, delayMin, delayMax, st
 
     let message = messages[idx];
 
-    if (tags && tags.length > 0) {
-      message = `# ${tags.join(' ')} ${message}`;
-    }
-
+    if (tags && tags.length > 0) message = `# ${tags.join(' ')} ${message}`;
     message = addInvisible(message);
 
     const DISCORD_EPOCH = 1420070400000;
@@ -717,18 +1146,14 @@ async function startSpam(userId, guildId, channelId, messages, userTokens, delay
     }
   }
 
-  if (validTokens.length === 0) {
-    return { success: false, message: 'Không có token user nào hợp lệ!' };
-  }
+  if (validTokens.length === 0) return { success: false, message: 'Không có token user nào hợp lệ!' };
 
   const channelCheck = await getSpamChannelName(validTokens[0], channelId);
   if (channelCheck.startsWith('Channel-') || channelCheck.includes('Error')) {
     const channelRes = await fetch(`https://discord.com/api/v10/channels/${channelId}`, {
       headers: buildSpamHeaders(validTokens[0], channelId),
     });
-    if (channelRes.status !== 200) {
-      return { success: false, message: 'Kênh không tồn tại hoặc token không có quyền xem!' };
-    }
+    if (channelRes.status !== 200) return { success: false, message: 'Kênh không tồn tại hoặc token không có quyền xem!' };
   }
 
   const stopFlag = { stop: false };
@@ -797,34 +1222,95 @@ function createUserConnection(token, name, guildId, channelId, userId) {
                     if (sessionId && resumeGatewayUrl) ws.send(JSON.stringify({ op: 6, d: { token, session_id: sessionId, seq: sequence } }));
                     else ws.send(JSON.stringify({ op: 2, d: { token, properties: { os: 'Windows', browser: 'Discord Client', device: '' }, intents: 0 } }));
                 }
-                if (t === 'READY' || t === 'RESUMED') { sessionId = d.session_id; resumeGatewayUrl = d.resume_gateway_url; if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op: 4, d: { guild_id: guildId, channel_id: channelId, self_mute: true, self_deaf: true, self_video: false, self_stream: false } })); }
+                if (t === 'READY' || t === 'RESUMED') {
+                    sessionId = d.session_id; resumeGatewayUrl = d.resume_gateway_url;
+                    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op: 4, d: { guild_id: guildId, channel_id: channelId, self_mute: true, self_deaf: true, self_video: false, self_stream: false } }));
+                }
                 if (op === 7 || op === 9) ws.close();
             } catch (err) {}
         });
-        ws.on('close', (code) => { console.log(chalk.yellow(`⚠️ WebSocket đóng cho ${name} (code ${code})`)); if (heartbeatInterval) clearInterval(heartbeatInterval); heartbeatInterval = null; if (!isCancelled && code !== 1000) reconnectTimeout = setTimeout(connect, 3000); });
+        ws.on('close', (code) => {
+            console.log(chalk.yellow(`⚠️ WebSocket đóng cho ${name} (code ${code})`));
+            if (heartbeatInterval) clearInterval(heartbeatInterval);
+            heartbeatInterval = null;
+            if (!isCancelled && code !== 1000) reconnectTimeout = setTimeout(connect, 3000);
+        });
         ws.on('error', (err) => console.error(chalk.red(`❌ Lỗi WebSocket cho ${name}: ${err.message}`)));
     };
     connect();
-    return { id: connId, cancel: () => { isCancelled = true; if (reconnectTimeout) clearTimeout(reconnectTimeout); if (heartbeatInterval) clearInterval(heartbeatInterval); if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000); }, token, name, guildId, channelId, userId, message: null, type: 'afk' };
+    return {
+        id: connId,
+        cancel: () => {
+            isCancelled = true;
+            if (reconnectTimeout) clearTimeout(reconnectTimeout);
+            if (heartbeatInterval) clearInterval(heartbeatInterval);
+            if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000);
+        },
+        token, name, guildId, channelId, userId, message: null, type: 'afk'
+    };
 }
 async function sendTokenEmbed(interaction, conn, isActive = true) {
-    const embed = new EmbedBuilder().setTitle(`Token: ${escapeMarkdown(conn.name)}`).setDescription(`Phòng: <#${conn.channelId}> (Guild: ${conn.guildId})`).setColor(isActive ? 0x00FF00 : 0xED4245).addFields({ name: 'Trạng thái', value: isActive ? '🟢 Đang treo' : '🔴 Đã dừng', inline: true }, { name: 'Token', value: `\`${conn.token.substring(0, 20)}...\``, inline: true }).setFooter({ text: `ID: ${conn.id}` });
-    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`stop_token_${conn.id}`).setLabel(`🛑 Dừng ${conn.name}`).setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử').setStyle(ButtonStyle.Secondary));
+    const embed = new EmbedBuilder()
+        .setTitle(`Token: ${escapeMarkdown(conn.name)}`)
+        .setDescription(`Phòng: <#${conn.channelId}> (Guild: ${conn.guildId})`)
+        .setColor(isActive ? 0x00FF00 : 0xED4245)
+        .addFields(
+            { name: 'Trạng thái', value: isActive ? '🟢 Đang treo' : '🔴 Đã dừng', inline: true },
+            { name: 'Token', value: `\`${conn.token.substring(0, 20)}...\``, inline: true }
+        )
+        .setFooter({ text: `ID: ${conn.id}` });
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`stop_token_${conn.id}`).setLabel(`🛑 Dừng ${conn.name}`).setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử').setStyle(ButtonStyle.Secondary)
+    );
     if (!isActive) row.components[0].setDisabled(true);
     return await interaction.followUp({ embeds: [embed], components: isActive ? [row] : [] });
 }
 function generateGroupedEmbed(conns) {
     let desc = ''; const rows = []; let currentRow = new ActionRowBuilder(); let count = 0;
-    conns.forEach((conn, index) => { desc += `**${index + 1}.** ${escapeMarkdown(conn.name)} - <#${conn.channelId}> 🟢 Đang treo\n`; const btn = new ButtonBuilder().setCustomId(`stop_token_${conn.id}`).setLabel(`🛑 Dừng ${conn.name}`).setStyle(ButtonStyle.Danger); currentRow.addComponents(btn); count++; if (count === 5) { rows.push(currentRow); currentRow = new ActionRowBuilder(); count = 0; } });
-    if (count > 0 && count < 5) { currentRow.addComponents(new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử').setStyle(ButtonStyle.Secondary)); rows.push(currentRow); } else { if (count === 5) rows.push(currentRow); const historyRow = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử').setStyle(ButtonStyle.Secondary)); rows.push(historyRow); }
+    conns.forEach((conn, index) => {
+        desc += `**${index + 1}.** ${escapeMarkdown(conn.name)} - <#${conn.channelId}> 🟢 Đang treo\n`;
+        const btn = new ButtonBuilder().setCustomId(`stop_token_${conn.id}`).setLabel(`🛑 Dừng ${conn.name}`).setStyle(ButtonStyle.Danger);
+        currentRow.addComponents(btn);
+        count++;
+        if (count === 5) { rows.push(currentRow); currentRow = new ActionRowBuilder(); count = 0; }
+    });
+    if (count > 0 && count < 5) {
+        currentRow.addComponents(new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử').setStyle(ButtonStyle.Secondary));
+        rows.push(currentRow);
+    } else {
+        if (count === 5) rows.push(currentRow);
+        const historyRow = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử').setStyle(ButtonStyle.Secondary));
+        rows.push(historyRow);
+    }
     const embed = new EmbedBuilder().setTitle(`🚀 Đã thêm ${conns.length} tokens thành công!`).setDescription(desc || 'Không có token nào.').setColor(0x00FF00);
     return { embed, rows };
 }
-function buildHistoryComponents(filteredHistory) { if (filteredHistory.length === 0) return []; const rows = []; if (filteredHistory.length >= 2) { const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('stop_all_tokens').setLabel(`🛑 Dừng tất cả (${filteredHistory.length} token)`).setStyle(ButtonStyle.Danger)); rows.push(row); return rows; } else { const item = filteredHistory[0]; const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`stop_token_${item.id}`).setLabel(`🛑 Dừng ${item.name}`).setStyle(ButtonStyle.Danger)); rows.push(row); return rows; } }
+function buildHistoryComponents(filteredHistory) {
+    if (filteredHistory.length === 0) return [];
+    const rows = [];
+    if (filteredHistory.length >= 2) {
+        const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('stop_all_tokens').setLabel(`🛑 Dừng tất cả (${filteredHistory.length} token)`).setStyle(ButtonStyle.Danger));
+        rows.push(row); return rows;
+    } else {
+        const item = filteredHistory[0];
+        const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`stop_token_${item.id}`).setLabel(`🛑 Dừng ${item.name}`).setStyle(ButtonStyle.Danger));
+        rows.push(row); return rows;
+    }
+}
 async function renderHistoryMessage(userId, interaction) {
     const history = userHistory.get(userId) || []; const filteredHistory = history.filter(h => h.isActive === true);
-    if (filteredHistory.length === 0) { const msg = await interaction.editReply({ content: '📭 Bạn không có token nào đang treo.' }); activeHistoryMessages.set(userId, msg); return; }
-    let desc = ''; const reversed = [...filteredHistory].reverse().slice(0, 20); let index = 1; for (const item of reversed) { desc += `**${index}.** ${escapeMarkdown(item.name)} - <#${item.channelId}> 🟢 Đang treo\n`; index++; } if (filteredHistory.length > 20) desc += `\n... và ${filteredHistory.length - 20} token nữa.`; const embed = new EmbedBuilder().setTitle('📜 Lịch sử Treo Token').setDescription(desc).setColor(0x5865F2).setFooter({ text: `Có ${filteredHistory.length} token đang treo` }); const components = buildHistoryComponents(filteredHistory); const msg = await interaction.editReply({ embeds: [embed], components: components }); activeHistoryMessages.set(userId, msg);
+    if (filteredHistory.length === 0) {
+        const msg = await interaction.editReply({ content: '📭 Bạn không có token nào đang treo.' });
+        activeHistoryMessages.set(userId, msg); return;
+    }
+    let desc = ''; const reversed = [...filteredHistory].reverse().slice(0, 20); let index = 1;
+    for (const item of reversed) { desc += `**${index}.** ${escapeMarkdown(item.name)} - <#${item.channelId}> 🟢 Đang treo\n`; index++; }
+    if (filteredHistory.length > 20) desc += `\n... và ${filteredHistory.length - 20} token nữa.`;
+    const embed = new EmbedBuilder().setTitle('📜 Lịch sử Treo Token').setDescription(desc).setColor(0x5865F2).setFooter({ text: `Có ${filteredHistory.length} token đang treo` });
+    const components = buildHistoryComponents(filteredHistory);
+    const msg = await interaction.editReply({ embeds: [embed], components: components });
+    activeHistoryMessages.set(userId, msg);
 }
 
 // ============================================================
@@ -853,8 +1339,6 @@ const commands = [
         .addStringOption(option => option.setName('channel_id').setDescription('ID kênh cần dừng').setRequired(false)),
     new SlashCommandBuilder().setName('dung').setDescription('Dừng spam của bạn (alias của /stop)')
         .addStringOption(option => option.setName('channel_id').setDescription('ID kênh cần dừng').setRequired(false)),
-
-    // LỆNH BAGEGE (SCIENCE SPOOFER)
     new SlashCommandBuilder()
         .setName('bagege')
         .setDescription('Farm giờ chơi & số lượng game (Science Spoofer)')
@@ -874,11 +1358,16 @@ client.once(Events.ClientReady, async () => {
     console.log(chalk.green(`✅ Bot logged in as: ${client.user.tag}`));
     client.user.setPresence({ activities: [{ name: 'owner : <@1331884673718288413>', type: ActivityType.Playing }], status: 'idle' });
     try {
-        const appRes = await fetch('https://discord.com/api/v9/applications/@me', { method: 'PATCH', headers: { 'Authorization': `Bot ${BOT_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ description: 'owner : <@1331884673718288413>' }) });
+        const appRes = await fetch('https://discord.com/api/v9/applications/@me', {
+            method: 'PATCH',
+            headers: { 'Authorization': `Bot ${BOT_TOKEN}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ description: 'owner : <@1331884673718288413>' })
+        });
         if (appRes.ok) console.log('✅ Đã cập nhật tiểu sử bot.');
     } catch (e) { console.error('❌ Lỗi cập nhật tiểu sử:', e.message); }
     const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
-    try { await rest.put(Routes.applicationCommands(client.user.id), { body: commands }); console.log('Slash commands registered.'); } catch (error) { console.error('Error registering commands:', error); }
+    try { await rest.put(Routes.applicationCommands(client.user.id), { body: commands }); console.log('Slash commands registered.'); }
+    catch (error) { console.error('Error registering commands:', error); }
 });
 
 // ============================================================
@@ -920,41 +1409,39 @@ client.on(Events.InteractionCreate, async interaction => {
                 const channelId = interaction.options.getString('id_kênh');
                 const targetChannel = interaction.guild.channels.cache.get(channelId);
                 
-                if (!targetChannel) return interaction.reply({ content: `❌ Không tìm thấy kênh ID: ${channelId}.`, ephemeral: true });
-                if (!targetChannel.permissionsFor(client.user).has('SendMessages')) return interaction.reply({ content: `❌ Bot không có quyền gửi tin nhắn vào kênh <#${channelId}>.`, ephemeral: true });
+                if (!targetChannel) return interaction.reply({ content: `❌ Không tìm thấy kênh ID: ${channelId}.`, flags: EPHEMERAL });
+                if (!targetChannel.permissionsFor(client.user).has('SendMessages')) return interaction.reply({ content: `❌ Bot không có quyền gửi tin nhắn vào kênh <#${channelId}>.`, flags: EPHEMERAL });
 
                 const canMention = targetChannel.permissionsFor(client.user).has('MentionEveryone');
                 if ((messageContent.includes('@everyone') || messageContent.includes('@here')) && !canMention) {
-                    return interaction.reply({ content: `❌ Bot không có quyền **Mention @everyone** tại kênh <#${channelId}>. Vui lòng bật quyền này trong Server Settings > Roles > Tên Bot.`, ephemeral: true });
+                    return interaction.reply({ content: `❌ Bot không có quyền **Mention @everyone** tại kênh <#${channelId}>. Vui lòng bật quyền này trong Server Settings > Roles > Tên Bot.`, flags: EPHEMERAL });
                 }
 
                 try {
-                    await interaction.deferReply({ ephemeral: true });
+                    await interaction.deferReply({ flags: EPHEMERAL });
                     const attachment = new AttachmentBuilder(imageUrl);
-                    await targetChannel.send({ 
-                        content: messageContent, 
+                    await targetChannel.send({
+                        content: messageContent,
                         files: [attachment],
-                        allowedMentions: { parse: ['everyone', 'roles'] } 
+                        allowedMentions: { parse: ['everyone', 'roles'] }
                     });
                     await interaction.editReply({ content: `✅ Đã đăng tin thành công tại <#${channelId}>!` });
                 } catch (error) {
-                    try { 
-                        await targetChannel.send({ 
+                    try {
+                        await targetChannel.send({
                             content: `${messageContent}\n${imageUrl}`,
-                            allowedMentions: { parse: ['everyone', 'roles'] } 
-                        }); 
-                        await interaction.editReply({ content: `✅ Đã gửi tin (Ảnh dạng link do lỗi tải).` }); 
-                    } catch (e) { 
-                        await interaction.editReply({ content: `❌ Lỗi gửi tin: ${e.message}` }); 
+                            allowedMentions: { parse: ['everyone', 'roles'] }
+                        });
+                        await interaction.editReply({ content: `✅ Đã gửi tin (Ảnh dạng link do lỗi tải).` });
+                    } catch (e) {
+                        await interaction.editReply({ content: `❌ Lỗi gửi tin: ${e.message}` });
                     }
                 }
                 return;
             }
 
             if (cmd === 'spam') {
-                const modal = new ModalBuilder()
-                    .setCustomId('spamModal')
-                    .setTitle('Spam một tin nhắn');
+                const modal = new ModalBuilder().setCustomId('spamModal').setTitle('Spam một tin nhắn');
                 modal.addComponents(
                     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('tokens').setLabel('Tokens (mỗi dòng một token)').setStyle(TextInputStyle.Paragraph).setRequired(true)),
                     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('channel_id').setLabel('Channel ID').setStyle(TextInputStyle.Short).setRequired(true)),
@@ -974,29 +1461,25 @@ client.on(Events.InteractionCreate, async interaction => {
                 const tagsRaw = interaction.options.getString('tags') || '';
 
                 if (isNaN(delayMin) || isNaN(delayMax) || delayMin <= 0 || delayMax < delayMin) {
-                    return interaction.reply({ content: '⚠️ Delay không hợp lệ (min phải > 0 và max >= min).', ephemeral: true });
+                    return interaction.reply({ content: '⚠️ Delay không hợp lệ (min phải > 0 và max >= min).', flags: EPHEMERAL });
                 }
                 if (!/^\d+$/.test(channelId)) {
-                    return interaction.reply({ content: 'Channel ID không hợp lệ!', ephemeral: true });
+                    return interaction.reply({ content: 'Channel ID không hợp lệ!', flags: EPHEMERAL });
                 }
 
                 const tokens = tokenRaw.split(/[\n,]+/).map(t => t.trim()).filter(t => t.length > 0);
                 if (tokens.length === 0) {
-                    return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', ephemeral: true });
+                    return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', flags: EPHEMERAL });
                 }
 
                 const tags = tagsRaw.split(/[\n,]+/).map(t => t.trim()).filter(t => t.length > 0).map(id => `<@${id}>`);
 
                 pendingNhayData.set(interaction.user.id, {
-                    tokens: tokens, channelId: channelId, delayMin: delayMin, delayMax: delayMax, tags: tags, guildId: interaction.guild?.id || null
+                    tokens, channelId, delayMin, delayMax, tags, guildId: interaction.guild?.id || null
                 });
 
-                const modal = new ModalBuilder()
-                    .setCustomId('nhayModal')
-                    .setTitle('Nhập nội dung spam');
-                modal.addComponents(
-                    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('messages').setLabel('Nội dung (mỗi dòng một tin)').setStyle(TextInputStyle.Paragraph).setRequired(true))
-                );
+                const modal = new ModalBuilder().setCustomId('nhayModal').setTitle('Nhập nội dung spam');
+                modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('messages').setLabel('Nội dung (mỗi dòng một tin)').setStyle(TextInputStyle.Paragraph).setRequired(true)));
                 await interaction.showModal(modal);
                 return;
             }
@@ -1006,47 +1489,77 @@ client.on(Events.InteractionCreate, async interaction => {
                 const userId = interaction.user.id;
                 if (channelIdInput && channelIdInput.trim()) {
                     const stopped = stopSpam(userId, channelIdInput.trim());
-                    await interaction.reply({ content: stopped ? `⏹ Đã dừng phiên spam của bạn ở kênh ${channelIdInput}` : 'Bạn không có phiên spam nào cho kênh này.', ephemeral: true });
+                    await interaction.reply({ content: stopped ? `⏹ Đã dừng phiên spam của bạn ở kênh ${channelIdInput}` : 'Bạn không có phiên spam nào cho kênh này.', flags: EPHEMERAL });
                 } else {
                     const count = stopAllSpam(userId);
-                    await interaction.reply({ content: count > 0 ? `⏹ Đã dừng tất cả ${count} phiên spam của bạn.` : 'Hiện bạn không có phiên spam nào đang chạy.', ephemeral: true });
+                    await interaction.reply({ content: count > 0 ? `⏹ Đã dừng tất cả ${count} phiên spam của bạn.` : 'Hiện bạn không có phiên spam nào đang chạy.', flags: EPHEMERAL });
                 }
                 return;
             }
 
             if (cmd === 'afk') {
-                const embed = new EmbedBuilder().setTitle('⚡ BẢNG ĐIỀU KHIỂN CÁ NHÂN ⚡').setDescription('*(Dành cho tất cả mọi người)*').setColor(0x5865F2).addFields({ name: '🔑 Quản Lý Treo Voice:', value: '• **🤖 Treo Bằng Bot**: Treo bot chính vào voice.\n• **🛑 Dừng Treo Bot**: Dừng bot chính.\n• **➕ Add Tokens User**: Thêm token user để treo nhiều acc.\n• **🤖 Thêm Bot Token**: Thêm token bot khác để treo.\n• **📜 Lịch sử Treo Token**: Xem lại lịch sử và dừng token.\n• **🛑 Dừng Tokens Của Tôi**: Dừng các token bạn đã thêm.', inline: false });
-                const row1 = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('treo_bot').setLabel('🤖 Treo Bằng Bot').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId('stop_bot').setLabel('🛑 Dừng Treo Bot').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('add_user_tokens').setLabel('➕ Add Tokens User').setStyle(ButtonStyle.Primary), new ButtonBuilder().setCustomId('add_bot_token').setLabel('🤖 Thêm Bot Token').setStyle(ButtonStyle.Primary), new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử Treo Token').setStyle(ButtonStyle.Secondary));
-                const row2 = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('stop_my_tokens').setLabel('🛑 Dừng Tokens Của Tôi').setStyle(ButtonStyle.Secondary));
+                const embed = new EmbedBuilder()
+                    .setTitle('⚡ BẢNG ĐIỀU KHIỂN CÁ NHÂN ⚡')
+                    .setDescription('*(Dành cho tất cả mọi người)*')
+                    .setColor(0x5865F2)
+                    .addFields({
+                        name: '🔑 Quản Lý Treo Voice:',
+                        value: '• **🤖 Treo Bằng Bot**: Treo bot chính vào voice.\n• **🛑 Dừng Treo Bot**: Dừng bot chính.\n• **➕ Add Tokens User**: Thêm token user để treo nhiều acc.\n• **🤖 Thêm Bot Token**: Thêm token bot khác để treo.\n• **📜 Lịch sử Treo Token**: Xem lại lịch sử và dừng token.\n• **🛑 Dừng Tokens Của Tôi**: Dừng các token bạn đã thêm.',
+                        inline: false
+                    });
+                const row1 = new ActionRowBuilder().addComponents(
+                    new ButtonBuilder().setCustomId('treo_bot').setLabel('🤖 Treo Bằng Bot').setStyle(ButtonStyle.Success),
+                    new ButtonBuilder().setCustomId('stop_bot').setLabel('🛑 Dừng Treo Bot').setStyle(ButtonStyle.Danger),
+                    new ButtonBuilder().setCustomId('add_user_tokens').setLabel('➕ Add Tokens User').setStyle(ButtonStyle.Primary),
+                    new ButtonBuilder().setCustomId('add_bot_token').setLabel('🤖 Thêm Bot Token').setStyle(ButtonStyle.Primary),
+                    new ButtonBuilder().setCustomId('history_view').setLabel('📜 Lịch sử Treo Token').setStyle(ButtonStyle.Secondary)
+                );
+                const row2 = new ActionRowBuilder().addComponents(
+                    new ButtonBuilder().setCustomId('stop_my_tokens').setLabel('🛑 Dừng Tokens Của Tôi').setStyle(ButtonStyle.Secondary)
+                );
                 await interaction.reply({ embeds: [embed], components: [row1, row2] });
                 return;
             }
+
             if (cmd === 'getorb') {
                 const modal = new ModalBuilder().setCustomId('getorbModal').setTitle('Nhập Token Discord');
                 modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('tokenInput').setLabel('Token (chỉ 1 dòng)').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(120)));
-                await interaction.showModal(modal); return;
+                await interaction.showModal(modal);
+                return;
             }
+
             if (cmd === 'tokeninfo') {
                 const modal = new ModalBuilder().setCustomId('tokeninfoModal').setTitle('Kiểm tra Token');
                 modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('tokenInput').setLabel('Token').setStyle(TextInputStyle.Short).setRequired(true)));
-                await interaction.showModal(modal); return;
+                await interaction.showModal(modal);
+                return;
             }
+
             if (cmd === 'status') {
                 const modal = new ModalBuilder().setCustomId('statusModal').setTitle('Xem Quest của Token');
                 modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('tokenInput').setLabel('Token').setStyle(TextInputStyle.Short).setRequired(true)));
-                await interaction.showModal(modal); return;
+                await interaction.showModal(modal);
+                return;
             }
+
             if (cmd === 'hyper') {
                 const embed = new EmbedBuilder().setTitle('Chọn Huy Hiệu HypeSquad').setDescription('Nhấn nút và dán User Token của bạn để đổi huy hiệu').setColor(0x5865F2);
-                const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('hype_1').setEmoji({ id: '1498562775931293789' }).setLabel('Bravery').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('hype_2').setEmoji({ id: '1498562891916378252' }).setLabel('Brilliance').setStyle(ButtonStyle.Primary), new ButtonBuilder().setCustomId('hype_3').setEmoji({ id: '1511360925771239544' }).setLabel('Balance').setStyle(ButtonStyle.Success));
-                await interaction.reply({ embeds: [embed], components: [row] }); return;
+                const row = new ActionRowBuilder().addComponents(
+                    new ButtonBuilder().setCustomId('hype_1').setEmoji({ id: '1498562775931293789' }).setLabel('Bravery').setStyle(ButtonStyle.Danger),
+                    new ButtonBuilder().setCustomId('hype_2').setEmoji({ id: '1498562891916378252' }).setLabel('Brilliance').setStyle(ButtonStyle.Primary),
+                    new ButtonBuilder().setCustomId('hype_3').setEmoji({ id: '1511360925771239544' }).setLabel('Balance').setStyle(ButtonStyle.Success)
+                );
+                await interaction.reply({ embeds: [embed], components: [row] });
+                return;
             }
+
             if (cmd === 'sword') {
                 const modal = new ModalBuilder().setCustomId('sword_modal').setTitle('Nhập thông tin treo voice + Spotify');
                 modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('token').setLabel('User Token').setStyle(TextInputStyle.Paragraph).setRequired(true)));
                 modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('guild_id').setLabel('Guild ID').setStyle(TextInputStyle.Short).setRequired(true)));
                 modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('channel_id').setLabel('Channel ID (Voice)').setStyle(TextInputStyle.Short).setRequired(true)));
-                await interaction.showModal(modal); return;
+                await interaction.showModal(modal);
+                return;
             }
 
             if (cmd === 'bagege') {
@@ -1056,31 +1569,11 @@ client.on(Events.InteractionCreate, async interaction => {
 
                 pendingBagegeData.set(interaction.user.id, { mode, hours, loops });
 
-                const modal = new ModalBuilder()
-                    .setCustomId('bagegeModal')
-                    .setTitle('Discord Science Spoofer');
+                const modal = new ModalBuilder().setCustomId('bagegeModal').setTitle('Discord Science Spoofer');
                 modal.addComponents(
-                    new ActionRowBuilder().addComponents(
-                        new TextInputBuilder()
-                            .setCustomId('token')
-                            .setLabel('Discord User Token')
-                            .setStyle(TextInputStyle.Paragraph)
-                            .setRequired(true)
-                    ),
-                    new ActionRowBuilder().addComponents(
-                        new TextInputBuilder()
-                            .setCustomId('cookie')
-                            .setLabel('Cookie (cf_clearance=...; __dcfduid=...)')
-                            .setStyle(TextInputStyle.Paragraph)
-                            .setRequired(true)
-                    ),
-                    new ActionRowBuilder().addComponents(
-                        new TextInputBuilder()
-                            .setCustomId('fingerprint')
-                            .setLabel('Fingerprint (tuỳ chọn)')
-                            .setStyle(TextInputStyle.Short)
-                            .setRequired(false)
-                    )
+                    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('token').setLabel('Discord User Token').setStyle(TextInputStyle.Paragraph).setRequired(true)),
+                    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('cookie').setLabel('Cookie (cf_clearance=...; __dcfduid=...)').setStyle(TextInputStyle.Paragraph).setRequired(true)),
+                    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('fingerprint').setLabel('Fingerprint (tuỳ chọn)').setStyle(TextInputStyle.Short).setRequired(false))
                 );
                 await interaction.showModal(modal);
                 return;
@@ -1115,13 +1608,20 @@ client.on(Events.InteractionCreate, async interaction => {
                 modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('channel_id').setLabel('Channel ID').setStyle(TextInputStyle.Short).setRequired(true)));
                 await interaction.showModal(modal); return;
             }
-            if (customId === 'history_view') { await interaction.deferReply(); const userId = user.id; await renderHistoryMessage(userId, interaction); return; }
+            if (customId === 'history_view') { await interaction.deferReply(); await renderHistoryMessage(user.id, interaction); return; }
             if (customId === 'stop_my_tokens') {
                 const userId = user.id; const conns = userConnections.get(userId) || [];
                 if (conns.length === 0) { await interaction.reply({ content: '⚠️ Bạn không có Tokens nào đang treo.' }); return; }
                 await interaction.deferReply();
-                for (const conn of conns) { conn.cancel(); const history = userHistory.get(userId) || []; const histItem = history.find(h => h.id === conn.id); if (histItem) histItem.isActive = false; userHistory.set(userId, history); }
-                userConnections.delete(userId); if (userGroupMessages.has(userId)) { try { const data = userGroupMessages.get(userId); await data.message.delete().catch(() => {}); } catch (e) {} userGroupMessages.delete(userId); }
+                for (const conn of conns) {
+                    conn.cancel();
+                    const history = userHistory.get(userId) || [];
+                    const histItem = history.find(h => h.id === conn.id);
+                    if (histItem) histItem.isActive = false;
+                    userHistory.set(userId, history);
+                }
+                userConnections.delete(userId);
+                if (userGroupMessages.has(userId)) { try { const data = userGroupMessages.get(userId); await data.message.delete().catch(() => {}); } catch (e) {} userGroupMessages.delete(userId); }
                 await interaction.editReply({ content: `🛑 Đã dừng toàn bộ ${conns.length} User Tokens!` }); return;
             }
             if (customId.startsWith('stop_token_')) {
@@ -1144,10 +1644,9 @@ client.on(Events.InteractionCreate, async interaction => {
             if (customId.startsWith('start_dashboard_')) {
                 const sessionId = customId.replace('start_dashboard_', '');
                 const session = sessions.get(sessionId);
-                if (!session) { try { await interaction.reply({ content: '❌ Phiên farm đã hết hạn.', ephemeral: true }); } catch (e) {} return; }
+                if (!session) { try { await interaction.reply({ content: '❌ Phiên farm đã hết hạn.', flags: EPHEMERAL }); } catch (e) {} return; }
 
                 let lastDashboardState = '';
-
                 try {
                     await interaction.deferUpdate();
                     stopFlagsSession.delete(sessionId);
@@ -1179,7 +1678,13 @@ client.on(Events.InteractionCreate, async interaction => {
                                 if (completer.quests.length > limit) fieldValue += `... và ${completer.quests.length - limit} quest khác\n`;
                             }
                             stateCheckStr += `${i}:${fieldValue}`;
-                            const embed = new EmbedBuilder().setTitle(`Token ${i+1}: ${escapeMarkdown(username)}`).setThumbnail(avatarUrl).setColor(0x2F3136).setDescription('Đang chạy...').addFields({ name: 'Tiến trình', value: truncateLinesSafe(fieldValue || 'Đang chờ...', 1024), inline: false }).setImage(GIF_URL);
+                            const embed = new EmbedBuilder()
+                                .setTitle(`Token ${i+1}: ${escapeMarkdown(username)}`)
+                                .setThumbnail(avatarUrl)
+                                .setColor(0x2F3136)
+                                .setDescription('Đang chạy...')
+                                .addFields({ name: 'Tiến trình', value: truncateLinesSafe(fieldValue || 'Đang chờ...', 1024), inline: false })
+                                .setImage(GIF_URL);
                             embeds.push(embed);
                         }
                         return { embeds, stateCheckStr };
@@ -1198,13 +1703,18 @@ client.on(Events.InteractionCreate, async interaction => {
                         const { embeds, stateCheckStr } = buildDashboardData();
                         if (stateCheckStr === lastDashboardState) return;
                         lastDashboardState = stateCheckStr;
-
                         try {
                             embeds.forEach(embed => embed.setImage(null));
                             await session.dashMsg.edit({ embeds: embeds, components: [row] });
                         } catch (e) {
-                            if (e.code === 429) { const retryAfter = e.retryAfter || 5; console.warn(`⚠️ Rate Limit, chờ ${retryAfter}s...`); await sleep(retryAfter * 1000); }
-                            else if (e.code === 10008 || e.message.includes("Unknown Message")) { session.isDeleted = true; session.dashMsg = null; if (session.interval) { clearInterval(session.interval); session.interval = null; } }
+                            if (e.code === 429) {
+                                const retryAfter = e.retryAfter || 5;
+                                console.warn(`⚠️ Rate Limit, chờ ${retryAfter}s...`);
+                                await sleep(retryAfter * 1000);
+                            } else if (e.code === 10008 || e.message.includes("Unknown Message")) {
+                                session.isDeleted = true; session.dashMsg = null;
+                                if (session.interval) { clearInterval(session.interval); session.interval = null; }
+                            }
                         }
                     };
 
@@ -1214,13 +1724,19 @@ client.on(Events.InteractionCreate, async interaction => {
                     (async () => {
                         try { await Promise.all(session.completers.map(completer => completer.processAllQuests())); } catch (e) {}
                         finally {
-                            await sleep(2500); if (session.interval) { clearInterval(session.interval); session.interval = null; } setTimeout(() => sessions.delete(sessionId), 5000);
+                            await sleep(2500);
+                            if (session.interval) { clearInterval(session.interval); session.interval = null; }
+                            setTimeout(() => sessions.delete(sessionId), 5000);
                             const finalEmbeds = [];
                             for (let i = 0; i < session.completers.length; i++) {
                                 const completer = session.completers[i]; const username = session.usernames[i]; const avatarUrl = session.avatars[i];
                                 let desc = `**${escapeMarkdown(username)}** - Đã hoàn thành ${completer.sessionCompleted} quest.\n`;
                                 if (completer.quests) completer.quests.forEach((q) => { desc += `<a:0295_whitetick:1511346285330960444> **${q.name}** - **${q.reward}**\n`; });
-                                const embed = new EmbedBuilder().setTitle(`Token ${i+1}: ${escapeMarkdown(username)}`).setThumbnail(avatarUrl).setColor(0x2F3136).setDescription(truncateLinesSafe(desc || 'Không có quest nào.', 1024));
+                                const embed = new EmbedBuilder()
+                                    .setTitle(`Token ${i+1}: ${escapeMarkdown(username)}`)
+                                    .setThumbnail(avatarUrl)
+                                    .setColor(0x2F3136)
+                                    .setDescription(truncateLinesSafe(desc || 'Không có quest nào.', 1024));
                                 finalEmbeds.push(embed);
                             }
                             if (session.dashMsg && !session.isDeleted) {
@@ -1228,8 +1744,13 @@ client.on(Events.InteractionCreate, async interaction => {
                             }
                         }
                     })();
-
-                } catch (e) { console.error('❌ Lỗi start_dashboard:', e); try { if (interaction.deferred) await interaction.editReply({ content: '❌ Đã xảy ra lỗi khi bắt đầu farm. Vui lòng thử lại.', components: [] }); else await interaction.reply({ content: '❌ Đã xảy ra lỗi.', ephemeral: true }); } catch (err) {} }
+                } catch (e) {
+                    console.error('❌ Lỗi start_dashboard:', e);
+                    try {
+                        if (interaction.deferred) await interaction.editReply({ content: '❌ Đã xảy ra lỗi khi bắt đầu farm. Vui lòng thử lại.', components: [] });
+                        else await interaction.reply({ content: '❌ Đã xảy ra lỗi.', flags: EPHEMERAL });
+                    } catch (err) {}
+                }
                 return;
             }
         }
@@ -1246,34 +1767,31 @@ client.on(Events.InteractionCreate, async interaction => {
                     const message = interaction.fields.getTextInputValue('message');
 
                     if (isNaN(delayMin) || isNaN(delayMax) || delayMin <= 0 || delayMax < delayMin) {
-                        return interaction.reply({ content: '⚠️ Delay không hợp lệ (min phải > 0 và max >= min).', ephemeral: true });
+                        return interaction.reply({ content: '⚠️ Delay không hợp lệ (min phải > 0 và max >= min).', flags: EPHEMERAL });
                     }
                     if (!/^\d+$/.test(channelId)) {
-                        return interaction.reply({ content: 'Channel ID không hợp lệ!', ephemeral: true });
+                        return interaction.reply({ content: 'Channel ID không hợp lệ!', flags: EPHEMERAL });
                     }
 
-                    const tokens = tokensRaw.split(/[\n,]+/).map(t => t.trim()).filter(t => t.length > 0);
+                    const tokens = tokensRaw.split(/[\n,]+/).map(t => cleanToken(t)).filter(t => t.length > 0);
                     if (tokens.length === 0) {
-                        return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', ephemeral: true });
+                        return interaction.reply({ content: '❌ Bạn chưa nhập token nào!', flags: EPHEMERAL });
                     }
                     if (!message || message.trim().length === 0) {
-                        return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', ephemeral: true });
+                        return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', flags: EPHEMERAL });
                     }
 
                     await interaction.deferReply({ ephemeral: false });
                     const guildId = interaction.guild?.id || null;
                     const result = await startSpam(interaction.user.id, guildId, channelId, [message.trim()], tokens, delayMin, delayMax);
 
-                    if (result.success) {
-                        await interaction.editReply({ content: `✅ ${result.message} Kênh: <#${channelId}>` });
-                    } else {
-                        await interaction.editReply({ content: `❌ ${result.message}` });
-                    }
+                    if (result.success) await interaction.editReply({ content: `✅ ${result.message} Kênh: <#${channelId}>` });
+                    else await interaction.editReply({ content: `❌ ${result.message}` });
                 } catch (e) {
                     console.error('❌ Lỗi xử lý modal spam:', e);
                     try {
                         if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` });
-                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, ephemeral: true });
+                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, flags: EPHEMERAL });
                     } catch (err) {}
                 }
                 return;
@@ -1283,32 +1801,23 @@ client.on(Events.InteractionCreate, async interaction => {
                 try {
                     const messagesRaw = interaction.fields.getTextInputValue('messages');
                     const pendingData = pendingNhayData.get(interaction.user.id);
-
-                    if (!pendingData) {
-                        return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn hoặc không hợp lệ. Vui lòng thử lại lệnh /nhay.', ephemeral: true });
-                    }
+                    if (!pendingData) return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn hoặc không hợp lệ. Vui lòng thử lại lệnh /nhay.', flags: EPHEMERAL });
 
                     const messages = messagesRaw.split(/[\n,]+/).map(m => m.trim()).filter(m => m.length > 0);
-                    if (messages.length === 0) {
-                        return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', ephemeral: true });
-                    }
+                    if (messages.length === 0) return interaction.reply({ content: '❌ Bạn chưa nhập nội dung tin nhắn!', flags: EPHEMERAL });
 
                     const { tokens, channelId, delayMin, delayMax, tags, guildId } = pendingData;
-
                     await interaction.deferReply({ ephemeral: false });
                     const result = await startSpam(interaction.user.id, guildId, channelId, messages, tokens, delayMin, delayMax, tags);
                     pendingNhayData.delete(interaction.user.id);
 
-                    if (result.success) {
-                        await interaction.editReply({ content: `✅ ${result.message} Kênh: <#${channelId}>` });
-                    } else {
-                        await interaction.editReply({ content: `❌ ${result.message}` });
-                    }
+                    if (result.success) await interaction.editReply({ content: `✅ ${result.message} Kênh: <#${channelId}>` });
+                    else await interaction.editReply({ content: `❌ ${result.message}` });
                 } catch (e) {
                     console.error('❌ Lỗi xử lý modal nhay:', e);
                     try {
                         if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` });
-                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, ephemeral: true });
+                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, flags: EPHEMERAL });
                     } catch (err) {}
                 }
                 return;
@@ -1317,46 +1826,32 @@ client.on(Events.InteractionCreate, async interaction => {
             if (modalId === 'bagegeModal') {
                 try {
                     const pendingData = pendingBagegeData.get(interaction.user.id);
-                    if (!pendingData) {
-                        return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn. Vui lòng chạy lại /bagege.', ephemeral: true });
-                    }
+                    if (!pendingData) return interaction.reply({ content: '❌ Phiên nhập liệu đã hết hạn. Vui lòng chạy lại /bagege.', flags: EPHEMERAL });
                     pendingBagegeData.delete(interaction.user.id);
 
-                    const token = interaction.fields.getTextInputValue('token').trim();
+                    const token = cleanToken(interaction.fields.getTextInputValue('token'));
                     const cookie = interaction.fields.getTextInputValue('cookie').trim();
                     const fingerprint = interaction.fields.getTextInputValue('fingerprint').trim();
 
-                    if (!token || !cookie) {
-                        return interaction.reply({ content: '❌ Thiếu Token hoặc Cookie!', ephemeral: true });
-                    }
+                    if (!token || !cookie) return interaction.reply({ content: '❌ Thiếu Token hoặc Cookie!', flags: EPHEMERAL });
 
-                    // Defer ngay lập tức để tránh timeout 3s
-                    await interaction.deferReply({ ephemeral: true });
-
+                    await interaction.deferReply({ flags: EPHEMERAL });
                     const { mode, hours, loops } = pendingData;
-
-                    const statusMsg = async (text) => {
-                        try { await interaction.editReply({ content: text }); } catch (_) {}
-                    };
+                    const statusMsg = async (text) => { try { await interaction.editReply({ content: text }); } catch (_) {} };
 
                     await statusMsg('⏳ Đang xác thực token và lấy analytics token...');
-
                     let analyticsToken, userData;
                     try {
                         const res = await scienceReadAnalyticsToken(token);
                         analyticsToken = res.analyticsToken;
                         userData = res.user;
-                    } catch (err) {
-                        return interaction.editReply({ content: `❌ ${err.message}` });
-                    }
+                    } catch (err) { return interaction.editReply({ content: `❌ ${err.message}` }); }
 
                     const username = userData.global_name || userData.username || 'Unknown';
                     await statusMsg(`⏳ **${escapeMarkdown(username)}** · Đang tải danh sách game...`);
 
                     const games = (await loadScienceGames()).slice(0, 10000);
-                    if (!games.length) {
-                        return interaction.editReply({ content: `❌ Không tải được danh sách game tại: ${SCIENCE_GAMES_FILE}` });
-                    }
+                    if (!games.length) return interaction.editReply({ content: `❌ Không tải được danh sách game tại: ${SCIENCE_GAMES_FILE}` });
 
                     const hb = crypto.randomUUID();
                     const sig = crypto.randomUUID();
@@ -1373,9 +1868,7 @@ client.on(Events.InteractionCreate, async interaction => {
                         loopI++;
                         const doHours = mode === 'both' || mode === 'hours';
                         const doCount = mode === 'both' || mode === 'count';
-
-                        let okHours = 0;
-                        let okCount = 0;
+                        let okHours = 0, okCount = 0;
 
                         if (doHours) {
                             const durationMs = Math.floor(hours * 3600 * 1000);
@@ -1384,7 +1877,7 @@ client.on(Events.InteractionCreate, async interaction => {
                                 const jitter = Math.floor((Math.random() * 2 - 1) * durationMs * 0.05);
                                 return scienceClient.buildSession(g, Math.max(1000, durationMs + jitter));
                             }, async ({ requestNo, sentOk, total, status, aborted }) => {
-                                if (status === 401 || status === 403) {
+ ở                                if phần (status === 401 || status === 403) {
                                     await statusMsg(`❌ [${status}] Authorization denied / Cloudflare chặn. Cần refresh Token/Cookie.`);
                                     return;
                                 }
@@ -1395,7 +1888,7 @@ client.on(Events.InteractionCreate, async interaction => {
                                 }
                             });
                             if (okHours < games.length) {
-                                await statusMsg(`⚠️ Dừng giữa chừng ở phần giờ chơi: ${okHours}/${games.length} games. Có thể token/cookie hết hạn hoặc bị Cloudflare chặn.`);
+                                await statusMsg(`⚠️ Dừng giữa chừng giờ chơi: ${okHours}/${games.length} games. Có thể token/cookie hết hạn hoặc bị Cloudflare chặn.`);
                                 return;
                             }
                         }
@@ -1440,44 +1933,108 @@ client.on(Events.InteractionCreate, async interaction => {
                     console.error('❌ Lỗi bagegeModal:', e);
                     try {
                         if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi xử lý: ${e.message}` });
-                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, ephemeral: true });
+                        else await interaction.reply({ content: `❌ Lỗi xử lý: ${e.message}`, flags: EPHEMERAL });
                     } catch (_) {}
                 }
                 return;
             }
 
+            // FIXED: /getorb modal
             if (modalId === 'getorbModal') {
-                const rawTokens = interaction.fields.getTextInputValue('tokenInput').split(/\r?\n/).map(t => t.trim()).filter(t => t.length > 0);
-                if (rawTokens.length === 0) return interaction.reply({ content: '❌ Bạn chưa nhập token nào.', ephemeral: true });
-                if (rawTokens.length > 1 || rawTokens[0].length > 200) return interaction.reply({ content: '❌ Chỉ được nhập 1 token duy nhất, không xuống dòng, độ dài hợp lệ!', ephemeral: true });
-                const token = rawTokens[0]; await interaction.deferReply();
+                const rawTokens = interaction.fields.getTextInputValue('tokenInput').split(/\r?\n/).map(t => cleanToken(t)).filter(t => t.length > 0);
+                if (rawTokens.length === 0) return interaction.reply({ content: '❌ Bạn chưa nhập token nào.', flags: EPHEMERAL });
+                if (rawTokens.length > 1 || rawTokens[0].length > 200) return interaction.reply({ content: '❌ Chỉ được nhập 1 token duy nhất, không xuống dòng, độ dài hợp lệ!', flags: EPHEMERAL });
+                const token = rawTokens[0];
+                if (token.length < 50) return interaction.reply({ content: '❌ Token không hợp lệ.', flags: EPHEMERAL });
+
+                await interaction.deferReply();
                 try {
-                    const buildNumber = await fetchLatestBuildNumber(); const api = new DiscordApi(token, buildNumber); const user = await api.validateToken();
+                    const buildNumber = await fetchLatestBuildNumber();
+                    const api = new DiscordApi(token, buildNumber);
+                    const user = await api.validateToken();
                     if (!user) { await interaction.editReply('❌ Token không hợp lệ.'); return; }
+
                     const avatarUrl = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : 'https://cdn.discordapp.com/embed/avatars/0.png';
-                    const sessionId = `${interaction.id}_${Date.now()}`; const completer = new QuestAutocompleter(api, interaction.user.id, client, sessionId, sessionId);
-                    let quests = await completer.fetchQuests(); quests = await completer.autoAcceptQuests(quests);
-                    const actionable = quests.filter(q => isEnrolled(q) && !isCompleted(q) && isCompletable(q));
-                    if (actionable.length === 0) { let msg = `❌ Token của **${escapeMarkdown(user.username)}** không có quest nào khả dụng.`; await interaction.editReply(msg); return; }
-                    completer.quests = actionable.map(q => ({ id: q["id"], name: escapeMarkdown(getQuestName(q)), reward: escapeMarkdown(getQuestReward(q)), type: getTaskType(q), needed: getSecondsNeeded(q) || 0, done: getSecondsDone(q) || 0, status: 'pending' }));
+                    const sessionId = `${interaction.id}_${Date.now()}`;
+                    const completer = new QuestAutocompleter(api, interaction.user.id, client, sessionId, sessionId);
+
+                    let quests = await completer.fetchQuests();
+                    if (quests.length === 0) {
+                        await interaction.editReply(`❌ Không lấy được danh sách quest của **${escapeMarkdown(user.username)}** (có thể tài khoản không có quest hoặc bị chặn tạm thời).`);
+                        return;
+                    }
+
+                    quests = await completer.autoAcceptQuests(quests);
+                    // FIX: dùng completer.isQuestEnrolled để không bị loại quest vừa enroll
+                    const actionable = quests.filter(q => completer.isQuestEnrolled(q) && !isCompleted(q) && isCompletable(q));
+
+                    if (actionable.length === 0) {
+                        await interaction.editReply(`❌ Token của **${escapeMarkdown(user.username)}** không có quest nào khả dụng (có thể tất cả đã hoàn thành hoặc hết hạn).`);
+                        return;
+                    }
+
+                    completer.quests = actionable.map(q => ({
+                        id: q["id"],
+                        name: escapeMarkdown(getQuestName(q)),
+                        reward: escapeMarkdown(getQuestReward(q)),
+                        type: getTaskType(q),
+                        needed: getSecondsNeeded(q) || 0,
+                        done: getSecondsDone(q) || 0,
+                        status: 'pending'
+                    }));
+
                     const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`start_dashboard_${sessionId}`).setLabel('Bắt đầu farm').setStyle(ButtonStyle.Success));
-                    let desc = ''; completer.quests.forEach(q => { desc += `<a:tim:1512996787072270336> **${q.name}** - **${q.reward}**\n`; });
-                    const embed = new EmbedBuilder().setTitle('Orb Quest Dashboard').setColor(0x2F3136).setDescription(`Tài khoản: **${escapeMarkdown(user.username)}**\nTrạng thái: **Sẵn sàng**`).setThumbnail(avatarUrl).setImage(GIF_URL).addFields({ name: 'Danh sách Quest', value: truncateLinesSafe(desc, 1024) || 'Không có quest nào.' });
+                    let desc = '';
+                    completer.quests.forEach(q => { desc += `<a:tim:1512996787072270336> **${q.name}** - **${q.reward}**\n`; });
+
+                    const embed = new EmbedBuilder()
+                        .setTitle('Orb Quest Dashboard')
+                        .setColor(0x2F3136)
+                        .setDescription(`Tài khoản: **${escapeMarkdown(user.username)}**\nTrạng thái: **Sẵn sàng**`)
+                        .setThumbnail(avatarUrl)
+                        .setImage(GIF_URL)
+                        .addFields({ name: 'Danh sách Quest', value: truncateLinesSafe(desc, 1024) || 'Không có quest nào.' });
+
                     const dashMsg = await interaction.editReply({ embeds: [embed], components: [row] });
-                    const timeoutId = setTimeout(async () => { const currentSession = sessions.get(sessionId); if (currentSession && !currentSession.interval) { sessions.delete(sessionId); try { await dashMsg.delete(); } catch (e) {} } }, 3600000);
-                    sessions.set(sessionId, { interaction, dashMsg, interval: null, completers: [completer], usernames: [user.username], avatars: [avatarUrl], timeoutId, userId: interaction.user.id, isDeleted: false });
-                } catch (e) { try { await interaction.editReply(`❌ Lỗi: ${e.message}`); } catch (err) {} }
+                    const timeoutId = setTimeout(async () => {
+                        const currentSession = sessions.get(sessionId);
+                        if (currentSession && !currentSession.interval) {
+                            sessions.delete(sessionId);
+                            try { await dashMsg.delete(); } catch (e) {}
+                        }
+                    }, 3600000);
+
+                    sessions.set(sessionId, {
+                        interaction, dashMsg, interval: null,
+                        completers: [completer],
+                        usernames: [user.username],
+                        avatars: [avatarUrl],
+                        timeoutId,
+                        userId: interaction.user.id,
+                        isDeleted: false
+                    });
+                } catch (e) {
+                    try { await interaction.editReply(`❌ Lỗi: ${e.message}`); } catch (err) {}
+                }
                 return;
             }
+
             if (modalId === 'sword_modal') {
-                const token = interaction.fields.getTextInputValue('token').trim(); const guildId = interaction.fields.getTextInputValue('guild_id').trim(); const channelId = interaction.fields.getTextInputValue('channel_id').trim();
-                if (!token || !guildId || !channelId) return interaction.reply({ content: '❌ Điền đầy đủ thông tin.', ephemeral: true });
-                await interaction.deferReply({ ephemeral: true }); const userInfo = await checkUserToken(token, false); if (!userInfo) return interaction.editReply('❌ Token không hợp lệ.');
+                const token = cleanToken(interaction.fields.getTextInputValue('token'));
+                const guildId = interaction.fields.getTextInputValue('guild_id').trim();
+                const channelId = interaction.fields.getTextInputValue('channel_id').trim();
+                if (!token || !guildId || !channelId) return interaction.reply({ content: '❌ Điền đầy đủ thông tin.', flags: EPHEMERAL });
+                await interaction.deferReply({ flags: EPHEMERAL });
+                const userInfo = await checkUserToken(token, false);
+                if (!userInfo) return interaction.editReply('❌ Token không hợp lệ.');
                 const userId = interaction.user.id; const connId = `${userId}_sword_${Date.now()}`;
                 const connection = runVoiceConnection(token, userInfo, guildId, channelId, `${guildId}/${channelId}`);
-                if (!userConnections.has(userId)) userConnections.set(userId, []); userConnections.get(userId).push({ id: connId, cancel: connection.cancel, token, name: userInfo, guildId, channelId, userId, type: 'sword' });
-                await interaction.editReply(`✅ Đã bắt đầu treo voice + Spotify cho **${userInfo}** tại <#${channelId}>.`); return;
+                if (!userConnections.has(userId)) userConnections.set(userId, []);
+                userConnections.get(userId).push({ id: connId, cancel: connection.cancel, token, name: userInfo, guildId, channelId, userId, type: 'sword' });
+                await interaction.editReply(`✅ Đã bắt đầu treo voice + Spotify cho **${userInfo}** tại <#${channelId}>.`);
+                return;
             }
+
             if (modalId === 'treo_bot_modal') {
                 const guildId = interaction.fields.getTextInputValue('guild_id'); const channelId = interaction.fields.getTextInputValue('channel_id');
                 if (botVoiceConnection) return interaction.reply({ content: '⚠️ Bot đang treo room rồi!' });
@@ -1487,55 +2044,131 @@ client.on(Events.InteractionCreate, async interaction => {
                     const connection = joinVoiceChannel({ channelId: channelId, guildId: guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: true, selfMute: true });
                     botVoiceConnection = connection;
                     await interaction.reply({ embeds: [new EmbedBuilder().setTitle('🚀 Bot Đã Treo Thành Công!').setDescription(`Bot **${client.user.tag}** đang treo tại room <#${channelId}>.`).setColor(0x00FF00)] });
-                } catch (err) { await interaction.reply({ content: `❌ Lỗi: ${err.message}` }); } return;
+                } catch (err) { await interaction.reply({ content: `❌ Lỗi: ${err.message}` }); }
+                return;
             }
+
             if (modalId === 'add_tokens_modal') {
-                const userId = interaction.user.id; const rawTokens = interaction.fields.getTextInputValue('tokens').split('\n').map(t => t.trim()).filter(t => t); const guildId = interaction.fields.getTextInputValue('guild_id'); const channelId = interaction.fields.getTextInputValue('channel_id');
-                const validTokens = []; for (const tk of rawTokens) { const name = await checkUserToken(tk, false); if (name) validTokens.push({ token: tk, name }); }
+                const userId = interaction.user.id;
+                const rawTokens = interaction.fields.getTextInputValue('tokens').split('\n').map(t => cleanToken(t)).filter(t => t);
+                const guildId = interaction.fields.getTextInputValue('guild_id');
+                const channelId = interaction.fields.getTextInputValue('channel_id');
+                const validTokens = [];
+                for (const tk of rawTokens) { const name = await checkUserToken(tk, false); if (name) validTokens.push({ token: tk, name }); }
                 if (validTokens.length === 0) { await interaction.reply({ content: '❌ Không có Token User nào hợp lệ!' }); return; }
-                await interaction.deferReply(); const addedConns = [];
+                await interaction.deferReply();
+                const addedConns = [];
                 for (const { token, name } of validTokens) {
                     const conn = createUserConnection(token, name, guildId, channelId, userId);
-                    if (!userConnections.has(userId)) userConnections.set(userId, []); userConnections.get(userId).push(conn); addedConns.push(conn);
-                    if (!userHistory.has(userId)) userHistory.set(userId, []); userHistory.get(userId).push({ id: conn.id, name: name, token: token, guildId: guildId, channelId: channelId, timestamp: Date.now(), isActive: true });
+                    if (!userConnections.has(userId)) userConnections.set(userId, []);
+                    userConnections.get(userId).push(conn); addedConns.push(conn);
+                    if (!userHistory.has(userId)) userHistory.set(userId, []);
+                    userHistory.get(userId).push({ id: conn.id, name: name, token: token, guildId: guildId, channelId: channelId, timestamp: Date.now(), isActive: true });
                 }
-                if (addedConns.length === 1) { const conn = addedConns[0]; const message = await sendTokenEmbed(interaction, conn, true); conn.message = message; }
-                else if (addedConns.length > 1) { const { embed, rows } = generateGroupedEmbed(addedConns); const message = await interaction.followUp({ embeds: [embed], components: rows }); userGroupMessages.set(userId, { message: message, connIds: addedConns.map(c => c.id) }); }
-                await interaction.editReply({ embeds: [new EmbedBuilder().setTitle('🚀 Thêm Tokens Thành Công!').setDescription(`Đã kích hoạt **${addedConns.length}** tokens vào room <#${channelId}>.`).setColor(0x00FF00)] }); return;
+                if (addedConns.length === 1) {
+                    const conn = addedConns[0];
+                    const message = await sendTokenEmbed(interaction, conn, true);
+                    conn.message = message;
+                } else if (addedConns.length > 1) {
+                    const { embed, rows } = generateGroupedEmbed(addedConns);
+                    const message = await interaction.followUp({ embeds: [embed], components: rows });
+                    userGroupMessages.set(userId, { message: message, connIds: addedConns.map(c => c.id) });
+                }
+                await interaction.editReply({ embeds: [new EmbedBuilder().setTitle('🚀 Thêm Tokens Thành Công!').setDescription(`Đã kích hoạt **${addedConns.length}** tokens vào room <#${channelId}>.`).setColor(0x00FF00)] });
+                return;
             }
+
             if (modalId === 'add_bot_modal') {
-                const userId = interaction.user.id; const botToken = interaction.fields.getTextInputValue('bot_token').trim(); const guildId = interaction.fields.getTextInputValue('guild_id'); const channelId = interaction.fields.getTextInputValue('channel_id');
-                if (!botToken || botToken.length < 50) return interaction.reply({ content: '❌ Token không hợp lệ!' }); const name = await checkUserToken(botToken, true); if (!name) return interaction.reply({ content: '❌ Token bot không hợp lệ!' });
-                await interaction.deferReply(); const conn = createUserConnection(botToken, name, guildId, channelId, userId);
-                if (!userConnections.has(userId)) userConnections.set(userId, []); userConnections.get(userId).push(conn);
-                if (!userHistory.has(userId)) userHistory.set(userId, []); userHistory.get(userId).push({ id: conn.id, name: name, token: botToken, guildId: guildId, channelId: channelId, timestamp: Date.now(), isActive: true });
+                const userId = interaction.user.id;
+                const botToken = cleanToken(interaction.fields.getTextInputValue('bot_token'));
+                const guildId = interaction.fields.getTextInputValue('guild_id');
+                const channelId = interaction.fields.getTextInputValue('channel_id');
+                if (!botToken || botToken.length < 50) return interaction.reply({ content: '❌ Token không hợp lệ!' });
+                const name = await checkUserToken(botToken, true);
+                if (!name) return interaction.reply({ content: '❌ Token bot không hợp lệ!' });
+                await interaction.deferReply();
+                const conn = createUserConnection(botToken, name, guildId, channelId, userId);
+                if (!userConnections.has(userId)) userConnections.set(userId, []);
+                userConnections.get(userId).push(conn);
+                if (!userHistory.has(userId)) userHistory.set(userId, []);
+                userHistory.get(userId).push({ id: conn.id, name: name, token: botToken, guildId: guildId, channelId: channelId, timestamp: Date.now(), isActive: true });
                 const message = await sendTokenEmbed(interaction, conn, true); conn.message = message;
-                await interaction.editReply({ content: `✅ Đã thêm bot **${escapeMarkdown(name)}** vào room <#${channelId}>.` }); return;
+                await interaction.editReply({ content: `✅ Đã thêm bot **${escapeMarkdown(name)}** vào room <#${channelId}>.` });
+                return;
             }
+
             if (modalId === 'tokeninfoModal') {
-                const token = interaction.fields.getTextInputValue('tokenInput').trim(); await interaction.deferReply({ ephemeral: true });
-                try { const bn = await fetchLatestBuildNumber(); const api = new DiscordApi(token, bn); const user = await api.validateToken(); if (!user) { await interaction.editReply('Token không hợp lệ.'); return; } const embed = new EmbedBuilder().setColor(0x57F287).setTitle('Thông tin tài khoản').addFields({ name: 'Tên', value: escapeMarkdown(`${user.username}#${user.discriminator || '0'}`), inline: true }, { name: 'ID', value: user.id, inline: true }, { name: 'Email', value: escapeMarkdown(user.email || 'Không có'), inline: true }, { name: 'Phone', value: user.phone || 'Không có', inline: true }, { name: 'Nitro', value: user.premium_type ? 'Có' : 'Không', inline: true }); await interaction.editReply({ embeds: [embed] }); } catch (e) { await interaction.editReply('Lỗi: ' + e.message); } return;
-            }
-            if (modalId === 'statusModal') {
-                const token = interaction.fields.getTextInputValue('tokenInput').trim(); await interaction.deferReply({ ephemeral: true });
-                try { const bn = await fetchLatestBuildNumber(); const api = new DiscordApi(token, bn); const user = await api.validateToken(); if (!user) { await interaction.editReply('Token không hợp lệ.'); return; } const completer = new QuestAutocompleter(api, interaction.user.id, client, 'status'); const quests = await completer.fetchQuests(); if (quests.length === 0) { await interaction.editReply('Không có quest nào.'); return; } let desc = ''; for (const q of quests) { const name = getQuestName(q); const type = getTaskType(q) || 'N/A'; const done = getSecondsDone(q) || 0; const total = getSecondsNeeded(q) || 0; const reward = getQuestReward(q); const completed = isCompleted(q) ? '<a:0295_whitetick:1511346285330960444>' : isEnrolled(q) ? '<a:emoji_16:1511386109484077198>' : '⬜'; desc += `${completed} **${escapeMarkdown(name)}** - ${type} (${done}/${total}s) - **${escapeMarkdown(reward)}**\n`; } const embed = new EmbedBuilder().setTitle(`Quests của ${escapeMarkdown(user.username)}`).setDescription(truncate(desc, 4096)).setColor(0x5865F2); await interaction.editReply({ embeds: [embed] }); } catch (e) { await interaction.editReply('Lỗi: ' + e.message); } return;
-            }
-            if (modalId === 'hypeModal') {
-                const userId = interaction.user.id; const houseId = hypeHouseMap.get(userId); if (!houseId) { await interaction.reply({ content: 'Phiên đã hết hạn.' }); return; }
-                const userToken = interaction.fields.getTextInputValue('userToken').trim(); if (userToken.length < 50) { await interaction.reply({ content: 'Token không hợp lệ!' }); return; }
-                await interaction.deferReply({ ephemeral: true });
+                const token = cleanToken(interaction.fields.getTextInputValue('tokenInput'));
+                await interaction.deferReply({ flags: EPHEMERAL });
                 try {
-                    const res = await fetch('https://discord.com/api/v9/hypesquad/online', { method: 'POST', headers: { 'Authorization': userToken, 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: JSON.stringify({ house_id: houseId }) });
+                    const bn = await fetchLatestBuildNumber();
+                    const api = new DiscordApi(token, bn);
+                    const user = await api.validateToken();
+                    if (!user) { await interaction.editReply('Token không hợp lệ.'); return; }
+                    const embed = new EmbedBuilder().setColor(0x57F287).setTitle('Thông tin tài khoản').addFields(
+                        { name: 'Tên', value: escapeMarkdown(`${user.username}#${user.discriminator || '0'}`), inline: true },
+                        { name: 'ID', value: user.id, inline: true },
+                        { name: 'Email', value: escapeMarkdown(user.email || 'Không có'), inline: true },
+                        { name: 'Phone', value: user.phone || 'Không có', inline: true },
+                        { name: 'Nitro', value: user.premium_type ? 'Có' : 'Không', inline: true }
+                    );
+                    await interaction.editReply({ embeds: [embed] });
+                } catch (e) { await interaction.editReply('Lỗi: ' + e.message); }
+                return;
+            }
+
+            if (modalId === 'statusModal') {
+                const token = cleanToken(interaction.fields.getTextInputValue('tokenInput'));
+                await interaction.deferReply({ flags: EPHEMERAL });
+                try {
+                    const bn = await fetchLatestBuildNumber();
+                    const api = new DiscordApi(token, bn);
+                    const user = await api.validateToken();
+                    if (!user) { await interaction.editReply('Token không hợp lệ.'); return; }
+                    const completer = new QuestAutocompleter(api, interaction.user.id, client, 'status');
+                    const quests = await completer.fetchQuests();
+                    if (quests.length === 0) { await interaction.editReply('Không có quest nào.'); return; }
+                    let desc = '';
+                    for (const q of quests) {
+                        const name = getQuestName(q);
+                        const type = getTaskType(q) || 'N/A';
+                        const done = getSecondsDone(q) || 0;
+                        const total = getSecondsNeeded(q) || 0;
+                        const reward = getQuestReward(q);
+                        const completed = isCompleted(q) ? '<a:0295_whitetick:1511346285330960444>' : isEnrolled(q) ? '<a:emoji_16:1511386109484077198>' : '⬜';
+                        desc += `${completed} **${escapeMarkdown(name)}** - ${type} (${done}/${total}s) - **${escapeMarkdown(reward)}**\n`;
+                    }
+                    const embed = new EmbedBuilder().setTitle(`Quests của ${escapeMarkdown(user.username)}`).setDescription(truncate(desc, 4096)).setColor(0x5865F2);
+                    await interaction.editReply({ embeds: [embed] });
+                } catch (e) { await interaction.editReply('Lỗi: ' + e.message); }
+                return;
+            }
+
+            if (modalId === 'hypeModal') {
+                const userId = interaction.user.id;
+                const houseId = hypeHouseMap.get(userId);
+                if (!houseId) { await interaction.reply({ content: 'Phiên đã hết hạn.' }); return; }
+                const userToken = cleanToken(interaction.fields.getTextInputValue('userToken'));
+                if (userToken.length < 50) { await interaction.reply({ content: 'Token không hợp lệ!' }); return; }
+                await interaction.deferReply({ flags: EPHEMERAL });
+                try {
+                    const res = await fetch('https://discord.com/api/v9/hypesquad/online', {
+                        method: 'POST',
+                        headers: { 'Authorization': userToken, 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' },
+                        body: JSON.stringify({ house_id: houseId })
+                    });
                     if (res.status === 204) await interaction.editReply(`<a:pnv_legittick:1511377324246040629> Đổi thành công sang **${['','Bravery','Brilliance','Balance'][houseId]}**!`);
                     else await interaction.editReply(`<a:overlove:1511378249136078992> Đổi thất bại (HTTP ${res.status}). Token sai hoặc bị chặn.`);
-                } catch (e) { await interaction.editReply('Lỗi kết nối: ' + e.message); } hypeHouseMap.delete(userId); return;
+                } catch (e) { await interaction.editReply('Lỗi kết nối: ' + e.message); }
+                hypeHouseMap.delete(userId);
+                return;
             }
         }
     } catch (error) {
         console.error('❌ Unhandled interaction error:', error);
         try {
             if (interaction.replied || interaction.deferred) await interaction.editReply({ content: '❌ Đã xảy ra lỗi không mong muốn.' });
-            else if (interaction.isRepliable()) await interaction.reply({ content: '❌ Đã xảy ra lỗi không mong muốn.', ephemeral: true });
+            else if (interaction.isRepliable()) await interaction.reply({ content: '❌ Đã xảy ra lỗi không mong muốn.', flags: EPHEMERAL });
         } catch (e) {}
     }
 });
