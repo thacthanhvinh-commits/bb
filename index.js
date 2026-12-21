@@ -14,6 +14,21 @@ const chalk = require('chalk');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('crypto');
+const { execSync, spawn } = require('node:child_process');
+
+// Stream libraries (lazy-loaded để bot vẫn chạy nếu user chưa cài)
+let SelfbotClient, Streamer, prepareStream, playStream, Utils;
+try {
+    const selfbot = require('discord.js-selfbot-v13');
+    const videoStream = require('@dank074/discord-video-stream');
+    SelfbotClient = selfbot.Client;
+    Streamer = videoStream.Streamer;
+    prepareStream = videoStream.prepareStream;
+    playStream = videoStream.playStream;
+    Utils = videoStream.Utils;
+} catch (e) {
+    console.error(chalk.yellow('⚠️ Stream libraries chưa cài. Lệnh /stream sẽ không hoạt động.'));
+}
 
 // ============================================================
 // TOKEN & CONFIG
@@ -50,6 +65,13 @@ async function checkUserToken(token, isBot = false) {
         return null;
     } catch { return null; }
 }
+
+// ============================================================
+// STREAM FEATURE CONSTANTS
+// ============================================================
+const STREAM_TEST_VIDEO_PATH = path.join(__dirname, 'test_pattern.mp4');
+const STREAM_SESSIONS = new Map();  // userId -> { streamer, streamerClient, viewerClient, durationTimer, ... }
+const STREAM_DEFAULT_DURATION_MIN = 120;
 
 // ============================================================
 // SWORD FEATURE CONSTANTS & HELPERS
@@ -137,6 +159,48 @@ function runVoiceConnection(token, displayName, guildId, channelId, voiceName) {
     };
     connect();
     return { cancel: () => { isCancelled = true; if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000); if (heartbeatTimer) clearInterval(heartbeatTimer); } };
+}
+
+// ============================================================
+// STREAM HELPERS
+// ============================================================
+function ensureTestVideo() {
+    if (fs.existsSync(STREAM_TEST_VIDEO_PATH)) {
+        const stat = fs.statSync(STREAM_TEST_VIDEO_PATH);
+        if (stat.size > 1024 * 100) return STREAM_TEST_VIDEO_PATH; // > 100KB
+    }
+    try {
+        logInfo('Tạo video test pattern 2 giờ (mất ~10-30s)...');
+        execSync(
+            `ffmpeg -f lavfi -i testsrc=duration=7200:size=854x480:rate=15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -y "${STREAM_TEST_VIDEO_PATH}"`,
+            { stdio: 'ignore', timeout: 300000 }
+        );
+        logInfo(`✅ Đã tạo ${STREAM_TEST_VIDEO_PATH}`);
+        return STREAM_TEST_VIDEO_PATH;
+    } catch (e) {
+        logError(`Không tạo được test video: ${e.message}`);
+        return null;
+    }
+}
+
+async function stopStreamSession(userId) {
+    const session = STREAM_SESSIONS.get(userId);
+    if (!session) return false;
+    try {
+        if (session.durationTimer) clearTimeout(session.durationTimer);
+        if (session.streamer) {
+            try { session.streamer.stopStream(); } catch (_) {}
+            try { session.streamer.leaveVoice(); } catch (_) {}
+        }
+        if (session.viewerClient) { try { session.viewerClient.destroy(); } catch (_) {} }
+        if (session.streamerClient) { try { session.streamerClient.destroy(); } catch (_) {} }
+        STREAM_SESSIONS.delete(userId);
+        return true;
+    } catch (e) {
+        logError(`stopStreamSession error: ${e.message}`);
+        STREAM_SESSIONS.delete(userId);
+        return false;
+    }
 }
 
 // ============================================================
@@ -971,12 +1035,12 @@ const commands = [
     new SlashCommandBuilder().setName('dung').setDescription('Dừng spam của bạn (alias của /stop)')
         .addStringOption(option => option.setName('channel_id').setDescription('ID kênh cần dừng').setRequired(false)),
 
-    // LỆNH SCIENCE (bản menu của 5000.py)
+    // LỆNH SCIENCE
     new SlashCommandBuilder()
         .setName('science')
         .setDescription('Discord Science Spoofer — Farm giờ chơi & số game (bản menu)'),
 
-    // LỆNH BAGEGE (SCIENCE SPOOFER)
+    // LỆNH BAGEGE
     new SlashCommandBuilder()
         .setName('bagege')
         .setDescription('Farm giờ chơi & số lượng game (Science Spoofer)')
@@ -987,6 +1051,14 @@ const commands = [
         ))
         .addNumberOption(o => o.setName('hours').setDescription('Số giờ cộng mỗi game (mặc định 5)').setMinValue(0.1).setMaxValue(24))
         .addIntegerOption(o => o.setName('loops').setDescription('Số vòng chạy (mặc định 1)').setMinValue(1).setMaxValue(5)),
+
+    // LỆNH STREAM
+    new SlashCommandBuilder()
+        .setName('stream')
+        .setDescription('Stream YouTube/Video lên Discord (acc chính Go Live, acc phụ xem)'),
+    new SlashCommandBuilder()
+        .setName('stopstream')
+        .setDescription('Dừng stream hiện tại của bạn'),
 ];
 
 // ============================================================
@@ -1025,8 +1097,10 @@ client.on(Events.InteractionCreate, async interaction => {
                         '<a:yh3_muiten:1535302764823842907> **`/imagelink`** – Đăng tin bán acc kèm ảnh\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/spam`** – Spam bằng user token (dùng modal)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/nhay`** – Nhập cấu hình ngoài, nội dung trong modal\n' +
-                        '<a:yh3_muiten:1535302764823842907> **`/science`** – Discord Science Spoofer (menu 1-2-3-4, chỉ nhập Token + Cookie)\n' +
-                        '<a:yh3_muiten:1535302764823842907> **`/bagege`** – Farm giờ chơi & game count (options mode/hours/loops)\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/science`** – Discord Science Spoofer (menu 1-2-3-4)\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/bagege`** – Farm giờ chơi & game count (options)\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/stream`** – Stream YouTube lên Discord (acc chính Go Live, acc phụ xem)\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/stopstream`** – Dừng stream hiện tại\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/stop`** – Dừng spam của bạn (theo kênh hoặc tất cả)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/dung`** – Dừng spam của bạn (alias của `/stop`)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/help`** – Hiển thị hướng dẫn này\n\n' +
@@ -1235,6 +1309,43 @@ client.on(Events.InteractionCreate, async interaction => {
                 await interaction.showModal(modal);
                 return;
             }
+
+            // ============================================
+            // /stream
+            // ============================================
+            if (cmd === 'stream') {
+                if (!SelfbotClient || !Streamer) {
+                    return interaction.reply({ content: '❌ Thư viện stream chưa được cài đặt. Chạy: `npm install @dank074/discord-video-stream discord.js-selfbot-v13`', ephemeral: true });
+                }
+                const modal = new ModalBuilder()
+                    .setCustomId('stream_modal')
+                    .setTitle('Cấu hình Stream Go Live');
+                modal.addComponents(
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder().setCustomId('main_token').setLabel('Token acc chính (streamer)').setStyle(TextInputStyle.Paragraph).setRequired(true)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder().setCustomId('viewer_token').setLabel('Token acc phụ (viewer)').setStyle(TextInputStyle.Paragraph).setRequired(true)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder().setCustomId('guild_id').setLabel('Guild ID').setStyle(TextInputStyle.Short).setRequired(true)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder().setCustomId('channel_id').setLabel('Voice Channel ID').setStyle(TextInputStyle.Short).setRequired(true)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder().setCustomId('source').setLabel('URL YouTube / "test" (giả lập)').setStyle(TextInputStyle.Short).setRequired(false).setPlaceholder('Để trống hoặc "test" → dùng video giả lập')
+                    )
+                );
+                await interaction.showModal(modal);
+                return;
+            }
+
+            if (cmd === 'stopstream') {
+                const stopped = await stopStreamSession(interaction.user.id);
+                await interaction.reply({ content: stopped ? '🛑 Đã dừng stream.' : '⚠️ Bạn không có stream nào đang chạy.', ephemeral: true });
+                return;
+            }
         }
 
         if (interaction.isButton()) {
@@ -1291,9 +1402,7 @@ client.on(Events.InteractionCreate, async interaction => {
                 await interaction.showModal(modal); return;
             }
 
-            // ============================================
             // SCIENCE BUTTONS
-            // ============================================
             if (customId === 'science_hours') {
                 const state = scienceStates.get(user.id);
                 if (!state || !state.token || !state.cookie) {
@@ -1513,9 +1622,7 @@ client.on(Events.InteractionCreate, async interaction => {
                 return;
             }
 
-            // ============================================
             // SCIENCE MODALS
-            // ============================================
             if (modalId === 'science_modal_auth') {
                 const token = interaction.fields.getTextInputValue('token').trim();
                 const cookie = interaction.fields.getTextInputValue('cookie').trim();
@@ -1552,6 +1659,115 @@ client.on(Events.InteractionCreate, async interaction => {
                 }
                 await interaction.deferReply({ ephemeral: true });
                 await runScienceFarm(interaction, interaction.user.id, 'hours', hours);
+                return;
+            }
+
+            // ============================================
+            // STREAM MODAL
+            // ============================================
+            if (modalId === 'stream_modal') {
+                const mainToken = interaction.fields.getTextInputValue('main_token').trim();
+                const viewerToken = interaction.fields.getTextInputValue('viewer_token').trim();
+                const guildId = interaction.fields.getTextInputValue('guild_id').trim();
+                const channelId = interaction.fields.getTextInputValue('channel_id').trim();
+                const sourceRaw = interaction.fields.getTextInputValue('source').trim();
+                const source = sourceRaw || 'test';
+
+                if (!mainToken || !viewerToken || !guildId || !channelId) {
+                    return interaction.reply({ content: '❌ Thiếu thông tin bắt buộc.', ephemeral: true });
+                }
+
+                if (STREAM_SESSIONS.has(interaction.user.id)) {
+                    return interaction.reply({ content: '⚠️ Bạn đang stream rồi. Gọi `/stopstream` trước.', ephemeral: true });
+                }
+
+                await interaction.deferReply({ ephemeral: true });
+                await interaction.editReply({ content: '⏳ Đang khởi tạo stream...' });
+
+                let viewerClient, streamerClient, streamer;
+                try {
+                    // 1. Viewer join trước
+                    viewerClient = new SelfbotClient({ checkUpdate: false });
+                    await viewerClient.login(viewerToken);
+                    const viewerChannel = viewerClient.channels.cache.get(channelId);
+                    if (!viewerChannel) throw new Error('Không tìm thấy voice channel cho acc phụ.');
+                    await viewerClient.voice.joinChannel(viewerChannel, { selfDeaf: false, selfMute: true });
+                    await interaction.editReply({ content: '⏳ Acc phụ đã vào voice. Đang đăng nhập acc chính...' });
+
+                    // 2. Streamer
+                    streamerClient = new SelfbotClient({ checkUpdate: false });
+                    streamer = new Streamer(streamerClient);
+                    await streamerClient.login(mainToken);
+
+                    // 3. Join voice + go live
+                    await streamer.joinVoice(guildId, channelId);
+
+                    // Xác định nguồn
+                    let inputSource = source;
+                    if (source === 'test' || source === '' || !/^https?:\/\//i.test(source)) {
+                        const testPath = ensureTestVideo();
+                        if (!testPath) throw new Error('Không tạo được video test.');
+                        inputSource = testPath;
+                    }
+
+                    const streamOpts = {
+                        height: 480,
+                        frameRate: 15,
+                        bitrateVideo: 1500,
+                        bitrateVideoMax: 2500,
+                        videoCodec: Utils.normalizeVideoCodec('H264'),
+                        h26xPreset: 'veryfast',
+                    };
+                    if (/^https?:\/\//i.test(inputSource)) {
+                        streamOpts.youtubeOptions = { maxRetries: 3, retryDelay: 2000, quality: 'highest' };
+                    } else {
+                        streamOpts.customInputOptions = ['-stream_loop', '-1'];
+                    }
+
+                    await interaction.editReply({ content: `⏳ Đang chuẩn bị stream: ${source === 'test' ? '(giả lập test pattern)' : source}` });
+
+                    const { command, output } = await prepareStream(inputSource, streamOpts);
+
+                    command.on('error', (err, _stdout, stderr) => {
+                        logError(`FFmpeg error: ${err.message}`);
+                    });
+
+                    // Lưu session trước khi play
+                    const sessionObj = {
+                        streamer, streamerClient, viewerClient,
+                        durationTimer: null,
+                        guildId, channelId, source,
+                        startedAt: Date.now(),
+                    };
+                    STREAM_SESSIONS.set(interaction.user.id, sessionObj);
+
+                    // Auto-stop sau 120 phút
+                    sessionObj.durationTimer = setTimeout(async () => {
+                        logInfo(`⏹ Auto-stop stream của ${interaction.user.username} sau ${STREAM_DEFAULT_DURATION_MIN} phút`);
+                        await stopStreamSession(interaction.user.id);
+                    }, STREAM_DEFAULT_DURATION_MIN * 60 * 1000);
+
+                    await interaction.editReply({ content: '🔴 Đang stream (Go Live)... Gọi `/stopstream` để dừng.' });
+
+                    // Chạy playStream trong background
+                    playStream(output, streamer, { type: 'go-live' })
+                        .then(() => {
+                            logInfo(`✅ Stream đã kết thúc (${interaction.user.username})`);
+                            stopStreamSession(interaction.user.id);
+                        })
+                        .catch(err => {
+                            logError(`Stream error: ${err.message}`);
+                            stopStreamSession(interaction.user.id);
+                        });
+
+                } catch (err) {
+                    logError(`stream setup error: ${err.message}`);
+                    try { if (viewerClient) viewerClient.destroy(); } catch (_) {}
+                    try { if (streamer) { streamer.stopStream(); streamer.leaveVoice(); } } catch (_) {}
+                    try { if (streamerClient) streamerClient.destroy(); } catch (_) {}
+                    STREAM_SESSIONS.delete(interaction.user.id);
+                    try { await interaction.editReply({ content: `❌ Lỗi stream: ${err.message}` }); } catch (_) {}
+                }
                 return;
             }
 
@@ -1785,9 +2001,10 @@ client.on(Events.InteractionCreate, async interaction => {
 // ============================================================
 process.on('unhandledRejection', (reason, promise) => { console.error('Unhandled Rejection at:', promise, 'reason:', reason); });
 process.on('uncaughtException', (error) => { console.error('Uncaught Exception:', error); });
-process.on('SIGTERM', () => {
+process.on('SIGTERM', async () => {
     console.log('Received SIGTERM signal. Shutting down gracefully...');
     for (const [userId, conns] of userConnections) { for (const conn of conns) { if (conn.cancel) conn.cancel(); } }
+    for (const userId of STREAM_SESSIONS.keys()) { await stopStreamSession(userId); }
     process.exit(0);
 });
 
