@@ -1,7 +1,7 @@
 {
   "name": "discord-multi-tool-bot",
-  "version": "1.1.0",
-  "description": "Discord bot đa năng + Science Spoofer + Stream",
+  "version": "1.0.0",
+  "description": "Discord bot đa năng: AFK voice, Orb Quest farmer, Science Spoofer, Spam, HypeSquad, Sword",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
@@ -11,9 +11,7 @@
     "@discordjs/voice": "^0.17.0",
     "ws": "^8.18.0",
     "axios": "^1.7.7",
-    "chalk": "^4.1.2",
-    "discord.js-selfbot-v13": "^3.3.0",
-    "@dank074/discord-video-stream": "^1.0.0"
+    "chalk": "^4.1.2"
   },
   "engines": {
     "node": ">=18.0.0"
