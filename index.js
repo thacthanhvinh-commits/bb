@@ -31,81 +31,68 @@ if (!BOT_TOKEN) {
 }
 
 // ============================================================
-// BOT DISPLAY NAME STYLE (MÀU TÊN BOT)
+// BOT DISPLAY NAME STYLE (API đúng của Discord)
 // ============================================================
-// Font ID: 1=Tempo, 2=Bangers, 3=Sakura, 4=Jellybean, 5=Permanent Marker,
-//          6=Modern, 7=Medieval, 8=8bit, 9=Chalkboard, 10=Vampyre
-// Effect ID: 1=Solid, 2=Gradient, 3=Neon, 4=Toon, 5=Pop, 6=Glow
+// Endpoint: PATCH /api/v10/users/@me
+// Payload:  { "display_name_styles": { "font_id": int, "effect_id": int, "colors": [int] } }
+// Lưu ý:    Discord yêu cầu Nitro cho tính năng này. Bot account thường KHÔNG có Nitro
+//           → API sẽ trả 403/400. Code dưới đây xử lý rõ ràng trường hợp đó.
 const BOT_NAME_STYLE = {
-    display_name_font_id: 4,
-    display_name_effect_id: 2,
-    display_name_colors: [0xFF6B9D, 0x6BE7FF]
+    font_id: 4,                        // 1=Tempo, 2=Bangers, 3=Sakura, 4=Jellybean...
+    effect_id: 2,                      // 1=Solid, 2=Gradient, 3=Neon, 4=Toon, 5=Pop, 6=Glow
+    colors: [0xFF6B9D, 0x6BE7FF]       // Gradient: Hồng → Cyan
 };
 
-function buildBotStylePayload() {
-    const payload = {};
-    payload.display_name_font_id = BOT_NAME_STYLE.display_name_font_id ?? null;
-    payload.display_name_effect_id = BOT_NAME_STYLE.display_name_effect_id ?? null;
-    payload.display_name_colors =
-        (BOT_NAME_STYLE.display_name_colors && BOT_NAME_STYLE.display_name_colors.length > 0)
-            ? BOT_NAME_STYLE.display_name_colors
-            : null;
-    return payload;
-}
-
+// Discord KHÔNG hỗ trợ Display Name Styles per-guild (chỉ global user-level).
+// Giữ hàm này để code cũ không phải sửa nhiều chỗ.
 async function applyBotNameStyleToGuild(guildId) {
-    try {
-        const res = await fetch(`https://discord.com/api/v10/guilds/${guildId}/members/@me`, {
-            method: 'PATCH',
-            headers: {
-                'Authorization': `Bot ${BOT_TOKEN}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(buildBotStylePayload())
-        });
-        if (res.ok) return { ok: true, status: res.status };
-        const errText = await res.text().catch(() => 'unknown');
-        console.log(chalk.yellow(`⚠️ Guild ${guildId} (${res.status}): ${errText}`));
-        return { ok: false, status: res.status, error: errText };
-    } catch (e) {
-        console.error(chalk.red(`❌ Lỗi guild ${guildId}: ${e.message}`));
-        return { ok: false, error: e.message };
-    }
+    return { skipped: true, reason: 'per-guild display name styles not supported by Discord' };
 }
 
 async function applyBotNameStyle() {
-    const results = { global: null, guilds: [] };
-
-    // 1. Global display name style
     try {
+        const payload = {
+            display_name_styles: {
+                font_id: BOT_NAME_STYLE.font_id,
+                effect_id: BOT_NAME_STYLE.effect_id,
+                colors: BOT_NAME_STYLE.colors
+            }
+        };
         const res = await fetch('https://discord.com/api/v10/users/@me', {
             method: 'PATCH',
             headers: {
                 'Authorization': `Bot ${BOT_TOKEN}`,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify(buildBotStylePayload())
+            body: JSON.stringify(payload)
         });
+
         if (res.ok) {
-            console.log(chalk.green('✅ Đã áp dụng màu tên bot (global).'));
-            results.global = { ok: true, status: res.status };
-        } else {
-            const errText = await res.text().catch(() => 'unknown');
-            console.log(chalk.yellow(`⚠️ Global (${res.status}): ${errText}`));
-            results.global = { ok: false, status: res.status, error: errText };
+            console.log(chalk.green('✅ Đã áp dụng style tên bot (global).'));
+            return { success: true, status: res.status };
         }
+
+        let errText = '';
+        try { errText = await res.text(); } catch {}
+
+        if (res.status === 403 || res.status === 400) {
+            console.log(chalk.yellow(
+                `⚠️ Bot không thể dùng Display Name Styles (cần Nitro). Status: ${res.status}`
+            ));
+            return {
+                success: false,
+                status: res.status,
+                error: 'Bot không có Nitro (Display Name Styles yêu cầu Nitro)',
+                nitroRequired: true
+            };
+        }
+
+        console.log(chalk.yellow(`⚠️ Không áp dụng được style tên (${res.status}): ${errText}`));
+        return { success: false, status: res.status, error: errText };
     } catch (e) {
-        console.error(chalk.red(`❌ Global: ${e.message}`));
-        results.global = { ok: false, error: e.message };
+        console.error(chalk.red(`❌ Lỗi set style tên bot: ${e.message}`));
+        return { success: false, error: e.message };
     }
-
-    // 2. Per-guild (optional — Discord có thể bỏ qua)
-    for (const guild of client.guilds.cache.values()) {
-        const r = await applyBotNameStyleToGuild(guild.id);
-        results.guilds.push({ guildId: guild.id, ...r });
-    }
-
-    return results;
 }
 
 // ============================================================
@@ -1033,29 +1020,13 @@ const commands = [
     new SlashCommandBuilder().setName('hyper').setDescription('Lên HypeSquad - chọn 1 trong 3 house'),
     new SlashCommandBuilder().setName('sword').setDescription('Treo voice với Spotify + Game (dùng user token)'),
     new SlashCommandBuilder().setName('help').setDescription('Hướng dẫn sử dụng bot'),
-
-    // ===== /botstyle (UPDATED) =====
     new SlashCommandBuilder()
         .setName('botstyle')
         .setDescription('Chỉnh font & màu tên bot (Display Name Style)')
-        .addIntegerOption(o => o
-            .setName('font')
-            .setDescription('Font: 1=Tempo, 2=Bangers, 3=Sakura, 4=Jellybean, 5=Permanent Marker, 6=Modern, 7=Medieval, 8=8bit, 9=Chalkboard, 10=Vampyre')
-            .setMinValue(1).setMaxValue(10))
-        .addIntegerOption(o => o
-            .setName('effect')
-            .setDescription('Effect: 1=Solid, 2=Gradient, 3=Neon, 4=Toon, 5=Pop, 6=Glow')
-            .setMinValue(1).setMaxValue(6))
-        .addStringOption(o => o
-            .setName('color1')
-            .setDescription('Màu 1 (hex 6 ký tự, VD: #FF6B9D)'))
-        .addStringOption(o => o
-            .setName('color2')
-            .setDescription('Màu 2 (hex 6 ký tự, VD: #6BE7FF) — chỉ dùng cho Gradient'))
-        .addBooleanOption(o => o
-            .setName('reset')
-            .setDescription('Reset về mặc định (bỏ font/màu)')),
-
+        .addIntegerOption(o => o.setName('font').setDescription('Font ID (1-12, mặc định 4)').setMinValue(1).setMaxValue(12))
+        .addIntegerOption(o => o.setName('effect').setDescription('Effect ID (1=Solid, 2=Gradient, 3=Neon, 4=Toon, 5=Pop, 6=Glow)').setMinValue(1).setMaxValue(8))
+        .addStringOption(o => o.setName('color1').setDescription('Màu 1 (hex, VD: #FF6B9D)'))
+        .addStringOption(o => o.setName('color2').setDescription('Màu 2 (hex, VD: #6BE7FF) dùng cho Gradient')),
     new SlashCommandBuilder().setName('imagelink').setDescription('Đăng tin rao bán acc kèm hình ảnh')
         .addStringOption(option => option.setName('link').setDescription('Link hình ảnh của acc (URL ảnh)').setRequired(true))
         .addStringOption(option => option.setName('noi_dung').setDescription('Lời nhắn bạn muốn gửi kèm (VD: Bán acc giá rẻ...)').setRequired(true))
@@ -1099,7 +1070,7 @@ client.once(Events.ClientReady, async () => {
     // Bỏ trạng thái "Playing owner : ..." — để trống trạng thái
     client.user.setPresence({ activities: [], status: 'idle' });
 
-    // Áp dụng màu tên bot
+    // Áp dụng màu tên bot (chỉ global — Discord không hỗ trợ per-guild)
     await applyBotNameStyle();
 
     const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
@@ -1107,7 +1078,8 @@ client.once(Events.ClientReady, async () => {
 });
 
 client.on(Events.GuildCreate, async (guild) => {
-    await applyBotNameStyleToGuild(guild.id);
+    // Discord KHÔNG hỗ trợ Display Name Styles per-guild → bỏ qua (giữ event cho tương lai)
+    // await applyBotNameStyleToGuild(guild.id);
 });
 
 // ============================================================
@@ -1118,13 +1090,11 @@ client.on(Events.InteractionCreate, async interaction => {
         if (interaction.isChatInputCommand()) {
             const cmd = interaction.commandName;
             
-            // ===== /botstyle (UPDATED HANDLER) =====
             if (cmd === 'botstyle') {
-                const font      = interaction.options.getInteger('font');
-                const effect    = interaction.options.getInteger('effect');
+                const font = interaction.options.getInteger('font');
+                const effect = interaction.options.getInteger('effect');
                 const color1Hex = interaction.options.getString('color1');
                 const color2Hex = interaction.options.getString('color2');
-                const reset     = interaction.options.getBoolean('reset');
 
                 const parseHex = (hex) => {
                     if (!hex) return null;
@@ -1133,103 +1103,55 @@ client.on(Events.InteractionCreate, async interaction => {
                     return parseInt(clean, 16);
                 };
 
-                // Validate màu trước khi làm gì
-                if (color1Hex && parseHex(color1Hex) === null) {
-                    return interaction.reply({
-                        content: '❌ Màu 1 không hợp lệ. Dùng định dạng hex 6 ký tự (VD: `#FF6B9D`).',
-                        ephemeral: true
-                    });
-                }
-                if (color2Hex && parseHex(color2Hex) === null) {
-                    return interaction.reply({
-                        content: '❌ Màu 2 không hợp lệ. Dùng định dạng hex 6 ký tự (VD: `#6BE7FF`).',
-                        ephemeral: true
-                    });
+                if (font !== null) BOT_NAME_STYLE.font_id = font;
+                if (effect !== null) BOT_NAME_STYLE.effect_id = effect;
+
+                const c1 = parseHex(color1Hex);
+                const c2 = parseHex(color2Hex);
+                if (c1 !== null) BOT_NAME_STYLE.colors[0] = c1;
+                if (c2 !== null) {
+                    if (BOT_NAME_STYLE.colors.length < 2) BOT_NAME_STYLE.colors.push(c2);
+                    else BOT_NAME_STYLE.colors[1] = c2;
                 }
 
-                // Không truyền option nào → hiển thị style hiện tại
-                const hasChanges = (font !== null) || (effect !== null) ||
-                                   (color1Hex !== null) || (color2Hex !== null) ||
-                                   (reset === true);
-
-                const colorStr = (arr) => (arr && arr.length > 0)
-                    ? arr.map(c => '#' + c.toString(16).padStart(6, '0').toUpperCase()).join(', ')
-                    : 'default';
-
-                if (!hasChanges) {
-                    return interaction.reply({
-                        content:
-                            `🎨 **Style hiện tại của bot:**\n` +
-                            `• Font: \`${BOT_NAME_STYLE.display_name_font_id ?? 'default'}\`\n` +
-                            `• Effect: \`${BOT_NAME_STYLE.display_name_effect_id ?? 'default'}\`\n` +
-                            `• Màu: \`${colorStr(BOT_NAME_STYLE.display_name_colors)}\`\n\n` +
-                            `Dùng các option \`font\`, \`effect\`, \`color1\`, \`color2\`, hoặc \`reset\` để thay đổi.`,
-                        ephemeral: true
-                    });
+                // Effect 1/3/4/5/6 (Solid, Neon, Toon, Pop, Glow): chỉ 1 màu
+                if ([1, 3, 4, 5, 6].includes(BOT_NAME_STYLE.effect_id)) {
+                    BOT_NAME_STYLE.colors = [BOT_NAME_STYLE.colors[0]];
+                }
+                // Effect 2 (Gradient): cần đúng 2 màu
+                else if (BOT_NAME_STYLE.effect_id === 2) {
+                    if (BOT_NAME_STYLE.colors.length < 2) BOT_NAME_STYLE.colors.push(0x6BE7FF);
+                    BOT_NAME_STYLE.colors = BOT_NAME_STYLE.colors.slice(0, 2);
                 }
 
                 await interaction.deferReply({ ephemeral: true });
+                const result = await applyBotNameStyle();
+                const colorStr = BOT_NAME_STYLE.colors
+                    .map(c => '#' + c.toString(16).padStart(6, '0').toUpperCase())
+                    .join(', ');
 
-                if (reset) {
-                    BOT_NAME_STYLE.display_name_font_id = null;
-                    BOT_NAME_STYLE.display_name_effect_id = null;
-                    BOT_NAME_STYLE.display_name_colors = [];
-                } else {
-                    if (font !== null)   BOT_NAME_STYLE.display_name_font_id   = font;
-                    if (effect !== null) BOT_NAME_STYLE.display_name_effect_id = effect;
-
-                    const c1 = parseHex(color1Hex);
-                    const c2 = parseHex(color2Hex);
-
-                    if (c1 !== null) {
-                        if (BOT_NAME_STYLE.display_name_colors.length === 0) BOT_NAME_STYLE.display_name_colors.push(c1);
-                        else BOT_NAME_STYLE.display_name_colors[0] = c1;
-                    }
-                    if (c2 !== null) {
-                        if (BOT_NAME_STYLE.display_name_colors.length < 2) BOT_NAME_STYLE.display_name_colors.push(c2);
-                        else BOT_NAME_STYLE.display_name_colors[1] = c2;
-                    }
-
-                    // Chuẩn hoá số màu theo effect
-                    const eff = BOT_NAME_STYLE.display_name_effect_id;
-                    if ([1, 3, 4, 5, 6].includes(eff)) {
-                        // 1 màu (Solid/Neon/Toon/Pop/Glow)
-                        if (BOT_NAME_STYLE.display_name_colors.length === 0) {
-                            BOT_NAME_STYLE.display_name_colors = [0xFF6B9D];
-                        } else {
-                            BOT_NAME_STYLE.display_name_colors = [BOT_NAME_STYLE.display_name_colors[0]];
-                        }
-                    } else if (eff === 2) {
-                        // 2 màu (Gradient)
-                        if (BOT_NAME_STYLE.display_name_colors.length === 0) {
-                            BOT_NAME_STYLE.display_name_colors = [0xFF6B9D, 0x6BE7FF];
-                        } else if (BOT_NAME_STYLE.display_name_colors.length === 1) {
-                            BOT_NAME_STYLE.display_name_colors.push(0x6BE7FF);
-                        }
-                    }
-                }
-
-                const results = await applyBotNameStyle();
-
-                if (reset) {
-                    await interaction.editReply({ content: '✅ Đã reset style tên bot về mặc định.' });
-                    return;
-                }
-
-                const styleDesc =
-                    `• Font: \`${BOT_NAME_STYLE.display_name_font_id ?? 'default'}\`\n` +
-                    `• Effect: \`${BOT_NAME_STYLE.display_name_effect_id ?? 'default'}\`\n` +
-                    `• Màu: \`${colorStr(BOT_NAME_STYLE.display_name_colors)}\``;
-
-                if (results.global && results.global.ok) {
-                    await interaction.editReply({ content: `✅ **Đã cập nhật style tên bot!**\n${styleDesc}` });
-                } else {
-                    const errMsg = results.global?.error || (results.global?.status ? `HTTP ${results.global.status}` : 'unknown');
+                if (result.success) {
                     await interaction.editReply({
                         content:
-                            `⚠️ **Đã lưu cấu hình nhưng API trả lỗi:** \`${errMsg}\`\n${styleDesc}\n\n` +
-                            `**Lưu ý:** Discord thường **không cho bot** đặt Display Name Style qua REST API ` +
-                            `— tính năng này chỉ khả dụng cho user account (Nitro). Nếu muốn dùng, hãy dùng user token thay vì bot token.`
+                            `✅ **Đã cập nhật style tên bot!**\n` +
+                            `Font: \`${BOT_NAME_STYLE.font_id}\` · Effect: \`${BOT_NAME_STYLE.effect_id}\` · Màu: \`${colorStr}\``
+                    });
+                } else if (result.nitroRequired) {
+                    await interaction.editReply({
+                        content:
+                            `⚠️ **Không thể áp dụng style lên bot.**\n\n` +
+                            `**Lý do:** Discord yêu cầu **Nitro** cho tính năng *Display Name Styles*. ` +
+                            `Bot account không thể có Nitro → API trả về ${result.status}.\n\n` +
+                            `✅ Cấu hình đã lưu để dùng sau: Font \`${BOT_NAME_STYLE.font_id}\` · ` +
+                            `Effect \`${BOT_NAME_STYLE.effect_id}\` · Màu \`${colorStr}\``
+                    });
+                } else {
+                    await interaction.editReply({
+                        content:
+                            `⚠️ **Không áp dụng được style** (lỗi ${result.status || 'không xác định'}): ` +
+                            `${result.error || 'không rõ'}.\n\n` +
+                            `Cấu hình đã lưu: Font \`${BOT_NAME_STYLE.font_id}\` · ` +
+                            `Effect \`${BOT_NAME_STYLE.effect_id}\` · Màu \`${colorStr}\``
                     });
                 }
                 return;
@@ -1251,7 +1173,7 @@ client.on(Events.InteractionCreate, async interaction => {
                         '<a:yh3_muiten:1535302764823842907> **`/nhay`** – Nhập cấu hình ngoài, nội dung trong modal\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/science`** – Discord Science Spoofer (menu 1-2-3-4, chỉ nhập Token + Cookie)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/bagege`** – Farm giờ chơi & game count (options mode/hours/loops)\n' +
-                        '<a:yh3_muiten:1535302764823842907> **`/botstyle`** – Chỉnh font/màu tên bot\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/botstyle`** – Chỉnh font/màu tên bot (cần Nitro)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/stop`** – Dừng spam của bạn (theo kênh hoặc tất cả)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/dung`** – Dừng spam của bạn (alias của `/stop`)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/help`** – Hiển thị hướng dẫn này\n\n' +
