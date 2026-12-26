@@ -1,11 +1,11 @@
 // ============================================================
 // IMPORTS
 // ============================================================
-const { 
-    Client, GatewayIntentBits, Events, REST, Routes, 
-    SlashCommandBuilder, ModalBuilder, TextInputBuilder, 
-    TextInputStyle, ActionRowBuilder, ButtonBuilder, 
-    ButtonStyle, EmbedBuilder, ActivityType, AttachmentBuilder 
+const {
+    Client, GatewayIntentBits, Events, REST, Routes,
+    SlashCommandBuilder, ModalBuilder, TextInputBuilder,
+    TextInputStyle, ActionRowBuilder, ButtonBuilder,
+    ButtonStyle, EmbedBuilder, ActivityType, AttachmentBuilder
 } = require('discord.js');
 const { joinVoiceChannel } = require('@discordjs/voice');
 const WebSocket = require('ws');
@@ -18,12 +18,16 @@ const crypto = require('crypto');
 // ============================================================
 // TOKEN & CONFIG
 // ============================================================
-let BOT_TOKEN = process.env.DISCORD_TOKEN || process.env.Dxt; 
+let BOT_TOKEN = process.env.DISCORD_TOKEN || process.env.Dxt;
 
 if (!BOT_TOKEN) {
     if (fs.existsSync('bot_token.txt')) {
         BOT_TOKEN = fs.readFileSync('bot_token.txt', 'utf8').trim();
     }
+}
+if (BOT_TOKEN) {
+    // Loại bỏ tiền tố "Bot " nếu có
+    BOT_TOKEN = BOT_TOKEN.replace(/^Bot\s+/i, '').trim();
 }
 if (!BOT_TOKEN) {
     console.error(chalk.red('❌ Không tìm thấy token bot. Hãy đặt biến môi trường DISCORD_TOKEN!'));
@@ -34,13 +38,13 @@ if (!BOT_TOKEN) {
 // BOT DISPLAY NAME STYLE (GIỐNG ẢNH: GIẬT ĐẦU + GUMMY)
 // ============================================================
 const BOT_NAME_STYLE = {
-    display_name_font_id: 15,                  // Font Giật đầu (Headbang)
-    display_name_effect_id: 8,                 // Hiệu ứng Gummy
+    display_name_font_id: 15,
+    display_name_effect_id: 8,
     display_name_colors: [
-        0xff6fc2, // #ff6fc2
-        0xf54fa8, // #f54fa8
-        0xff9bd6, // #ff9bd6
-        0xd96ab7  // #d96ab7
+        0xff6fc2,
+        0xf54fa8,
+        0xff9bd6,
+        0xd96ab7
     ]
 };
 
@@ -66,7 +70,6 @@ async function applyBotNameStyleToGuild(guildId) {
 }
 
 async function applyBotNameStyle() {
-    // Áp dụng cho tất cả các guild hiện có
     for (const guild of client.guilds.cache.values()) {
         await applyBotNameStyleToGuild(guild.id);
     }
@@ -186,9 +189,9 @@ function runVoiceConnection(token, displayName, guildId, channelId, voiceName) {
 // ============================================================
 const apiBase = "https://discord.com/api/v9"; const PROGRESS_INTERVAL = 2000; const autoAccept = true;
 const CONCURRENT_QUESTS = true; const REQUEST_TIMEOUT = 30000;
-const DASHBOARD_UPDATE_INTERVAL = 5000; 
+const DASHBOARD_UPDATE_INTERVAL = 5000;
 const GIF_URL = "https://cdn.discordapp.com/attachments/1497462771271336051/1533829815029862450/copy_7E2D8EB1-6ED1-4764-8F31-AAE3C5FAE32A.gif";
-const supportedTasks = [ "WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY", "WATCH_VIDEO_ON_MOBILE" ];
+const supportedTasks = ["WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY", "WATCH_VIDEO_ON_MOBILE"];
 
 async function fetchLatestBuildNumber() {
     const fallback = 504649; const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 15000);
@@ -929,7 +932,7 @@ function stopAllSpam(userId) {
 // ============================================================
 // CLIENT DISCORD
 // ============================================================
-const client = new Client({ intents: [ GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent ] });
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
 const stopFlags = new Map(); const stopFlagsSession = new Map(); const hypeHouseMap = new Map(); const sessions = new Map();
 const userConnections = new Map(); const userHistory = new Map(); const activeHistoryMessages = new Map(); const userGroupMessages = new Map();
 const pendingNhayData = new Map();
@@ -1000,7 +1003,7 @@ const commands = [
     new SlashCommandBuilder().setName('imagelink').setDescription('Đăng tin rao bán acc kèm hình ảnh')
         .addStringOption(option => option.setName('link').setDescription('Link hình ảnh của acc (URL ảnh)').setRequired(true))
         .addStringOption(option => option.setName('noi_dung').setDescription('Lời nhắn bạn muốn gửi kèm (VD: Bán acc giá rẻ...)').setRequired(true))
-        .addStringOption(option => option.setName('id_kênh').setDescription('ID của kênh muốn đăng tin').setRequired(true)),
+        .addStringOption(option => option.setName('id_kenh').setDescription('ID của kênh muốn đăng tin').setRequired(true)),
     new SlashCommandBuilder().setName('spam').setDescription('Bắt đầu spam bằng user token (dùng modal)'),
     new SlashCommandBuilder().setName('nhay').setDescription('Bắt đầu spam nhiều tin nhắn + tag (nhập cấu hình ngoài, nội dung trong modal)')
         .addStringOption(option => option.setName('tokens').setDescription('Danh sách token (mỗi dòng hoặc cách nhau bằng dấu phẩy)').setRequired(true))
@@ -1013,12 +1016,10 @@ const commands = [
     new SlashCommandBuilder().setName('dung').setDescription('Dừng spam của bạn (alias của /stop)')
         .addStringOption(option => option.setName('channel_id').setDescription('ID kênh cần dừng').setRequired(false)),
 
-    // LỆNH SCIENCE (bản menu)
     new SlashCommandBuilder()
         .setName('science')
         .setDescription('Discord Science Spoofer — Farm giờ chơi & số game (bản menu)'),
 
-    // LỆNH BAGEGE (SCIENCE SPOOFER)
     new SlashCommandBuilder()
         .setName('bagege')
         .setDescription('Farm giờ chơi & số lượng game (Science Spoofer)')
@@ -1030,30 +1031,73 @@ const commands = [
         .addNumberOption(o => o.setName('hours').setDescription('Số giờ cộng mỗi game (mặc định 5)').setMinValue(0.1).setMaxValue(24))
         .addIntegerOption(o => o.setName('loops').setDescription('Số vòng chạy (mặc định 1)').setMinValue(1).setMaxValue(5)),
 
-    // LỆNH BOTSTYLE
     new SlashCommandBuilder()
         .setName('botstyle')
         .setDescription('Chỉnh font & màu tên bot (Display Name Style)'),
 ];
 
 // ============================================================
+// REGISTER COMMANDS FUNCTION
+// ============================================================
+async function registerCommands() {
+    const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
+    const body = commands.map(cmd => cmd.toJSON());
+
+    // 1. Đăng ký GLOBAL — đây là thứ hiện trên trang cá nhân (profile) của bot
+    try {
+        const globalData = await rest.put(
+            Routes.applicationCommands(client.user.id),
+            { body }
+        );
+        console.log(chalk.green(`✅ Đã đăng ký ${globalData.length} lệnh GLOBAL (hiển thị trên profile bot).`));
+    } catch (error) {
+        console.error(chalk.red('❌ Lỗi đăng ký lệnh GLOBAL:'), error.rawError || error);
+        return;
+    }
+
+    // 2. Đăng ký thêm vào từng guild hiện có để lệnh hiện NGAY trong server
+    const guilds = [...client.guilds.cache.values()];
+    for (const guild of guilds) {
+        try {
+            await rest.put(
+                Routes.applicationGuildCommands(client.user.id, guild.id),
+                { body }
+            );
+            console.log(chalk.green(`✅ Đã sync lệnh vào guild: ${guild.name} (${guild.id})`));
+        } catch (error) {
+            console.log(chalk.yellow(`⚠️ Không sync được guild ${guild.id}: ${error.message}`));
+        }
+    }
+}
+
+// ============================================================
 // CLIENT READY EVENT & GUILD CREATE
 // ============================================================
 client.once(Events.ClientReady, async () => {
     console.log(chalk.green(`✅ Bot logged in as: ${client.user.tag}`));
-    
-    // Bỏ trạng thái "Playing owner : ..." — để trống trạng thái
+
     client.user.setPresence({ activities: [], status: 'idle' });
 
-    // Áp dụng màu tên bot giống ảnh
-    await applyBotNameStyle();
+    // Ưu tiên đăng ký lệnh trước
+    await registerCommands();
 
-    const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
-    try { await rest.put(Routes.applicationCommands(client.user.id), { body: commands }); console.log('Slash commands registered.'); } catch (error) { console.error('Error registering commands:', error); }
+    // Sau đó mới áp dụng style tên bot (không chặn sync lệnh)
+    applyBotNameStyle().catch(() => {});
 });
 
 client.on(Events.GuildCreate, async (guild) => {
-    await applyBotNameStyleToGuild(guild.id);
+    applyBotNameStyleToGuild(guild.id).catch(() => {});
+    try {
+        const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
+        const body = commands.map(cmd => cmd.toJSON());
+        await rest.put(
+            Routes.applicationGuildCommands(client.user.id, guild.id),
+            { body }
+        );
+        console.log(chalk.green(`✅ Đã sync lệnh vào guild mới: ${guild.name} (${guild.id})`));
+    } catch (e) {
+        console.log(chalk.yellow(`⚠️ Không sync được guild mới ${guild.id}: ${e.message}`));
+    }
 });
 
 // ============================================================
@@ -1118,17 +1162,21 @@ client.on(Events.InteractionCreate, async interaction => {
                         '<a:yh3_muiten:1535302764823842907> **`/help`** – Hiển thị hướng dẫn này\n\n' +
                         'Token được nhập qua Modal – không bao giờ hiển thị ra kênh chat.'
                     );
-                const replyMessage = await interaction.reply({ embeds: [embed] });
-                setTimeout(() => replyMessage.delete().catch(() => {}), 180000);
+                const replyMessage = await interaction.reply({ embeds: [embed], fetchReply: true });
+                setTimeout(() => {
+                    if (replyMessage && typeof replyMessage.delete === 'function') {
+                        replyMessage.delete().catch(() => {});
+                    }
+                }, 180000);
                 return;
             }
 
             if (cmd === 'imagelink') {
                 const imageUrl = interaction.options.getString('link');
                 const messageContent = interaction.options.getString('noi_dung');
-                const channelId = interaction.options.getString('id_kênh');
+                const channelId = interaction.options.getString('id_kenh');
                 const targetChannel = interaction.guild.channels.cache.get(channelId);
-                
+
                 if (!targetChannel) return interaction.reply({ content: `❌ Không tìm thấy kênh ID: ${channelId}.`, ephemeral: true });
                 if (!targetChannel.permissionsFor(client.user).has('SendMessages')) return interaction.reply({ content: `❌ Bot không có quyền gửi tin nhắn vào kênh <#${channelId}>.`, ephemeral: true });
 
@@ -1140,21 +1188,21 @@ client.on(Events.InteractionCreate, async interaction => {
                 try {
                     await interaction.deferReply({ ephemeral: true });
                     const attachment = new AttachmentBuilder(imageUrl);
-                    await targetChannel.send({ 
-                        content: messageContent, 
+                    await targetChannel.send({
+                        content: messageContent,
                         files: [attachment],
-                        allowedMentions: { parse: ['everyone', 'roles'] } 
+                        allowedMentions: { parse: ['everyone', 'roles'] }
                     });
                     await interaction.editReply({ content: `✅ Đã đăng tin thành công tại <#${channelId}>!` });
                 } catch (error) {
-                    try { 
-                        await targetChannel.send({ 
+                    try {
+                        await targetChannel.send({
                             content: `${messageContent}\n${imageUrl}`,
-                            allowedMentions: { parse: ['everyone', 'roles'] } 
-                        }); 
-                        await interaction.editReply({ content: `✅ Đã gửi tin (Ảnh dạng link do lỗi tải).` }); 
-                    } catch (e) { 
-                        await interaction.editReply({ content: `❌ Lỗi gửi tin: ${e.message}` }); 
+                            allowedMentions: { parse: ['everyone', 'roles'] }
+                        });
+                        await interaction.editReply({ content: `✅ Đã gửi tin (Ảnh dạng link do lỗi tải).` });
+                    } catch (e) {
+                        await interaction.editReply({ content: `❌ Lỗi gửi tin: ${e.message}` });
                     }
                 }
                 return;
@@ -1563,7 +1611,7 @@ client.on(Events.InteractionCreate, async interaction => {
 
                     const colorHexStr = colors.map(c => '#' + c.toString(16).padStart(6, '0').toUpperCase()).join(', ');
                     await interaction.editReply({
-                        content: `✅ Đã cập nhật style tên bot!\nFont ID: \`${fontId}\` | Effect ID: \`${effectId}\` | Màu: \`${colorHexStr}\`\n\n⚠️ **Lưu ý:** Style chỉ hiển thị đầy đủ (font + màu + hiệu ứng) trong **hồ sơ cá nhân (profile)**. Trong khung chat, Discord chỉ hiển thị **font** với màu mặc định của server[reference:11].`
+                        content: `✅ Đã cập nhật style tên bot!\nFont ID: \`${fontId}\` | Effect ID: \`${effectId}\` | Màu: \`${colorHexStr}\`\n\n⚠️ **Lưu ý:** Style chỉ hiển thị đầy đủ (font + màu + hiệu ứng) trong **hồ sơ cá nhân (profile)**. Trong khung chat, Discord chỉ hiển thị **font** với màu mặc định của server.`
                     });
                 } catch (e) {
                     console.error('❌ Lỗi xử lý modal botstyle:', e);
