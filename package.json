@@ -1,8 +1,9 @@
 {
-  "name": "discord-multi-tool-bot",
+  "name": "discord-bot",
   "version": "1.0.0",
-  "description": "Discord bot đa năng: AFK voice, Orb Quest farmer, Science Spoofer, Spam, HypeSquad, Sword",
+  "description": "Discord bot: voice AFK, Orb Quest, Science Spoofer, Spam, Bot Name Style",
   "main": "index.js",
+  "type": "commonjs",
   "scripts": {
     "start": "node index.js"
   },
@@ -15,6 +16,5 @@
   },
   "engines": {
     "node": ">=18.0.0"
-  },
-  "private": true
+  }
 }
