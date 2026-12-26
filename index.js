@@ -55,7 +55,10 @@ async function applyBotNameStyleToGuild(guildId) {
             body: JSON.stringify(BOT_NAME_STYLE)
         });
         if (!res.ok) {
-            console.log(chalk.yellow(`⚠️ Không set được màu tên trong guild ${guildId} (${res.status})`));
+            const errText = await res.text();
+            console.log(chalk.yellow(`⚠️ Không set được màu tên trong guild ${guildId} (${res.status}): ${errText}`));
+        } else {
+            console.log(chalk.green(`✅ Đã áp dụng style tên bot trong guild ${guildId}.`));
         }
     } catch (e) {
         console.error(chalk.red(`❌ Lỗi set màu tên guild ${guildId}: ${e.message}`));
@@ -63,27 +66,7 @@ async function applyBotNameStyleToGuild(guildId) {
 }
 
 async function applyBotNameStyle() {
-    // 1. Global display name style
-    try {
-        const res = await fetch('https://discord.com/api/v10/users/@me', {
-            method: 'PATCH',
-            headers: {
-                'Authorization': `Bot ${BOT_TOKEN}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(BOT_NAME_STYLE)
-        });
-        if (res.ok) {
-            console.log(chalk.green('✅ Đã áp dụng màu tên bot (global).'));
-        } else {
-            const errText = await res.text();
-            console.log(chalk.yellow(`⚠️ Không áp dụng được màu tên global (${res.status}): ${errText}`));
-        }
-    } catch (e) {
-        console.error(chalk.red(`❌ Lỗi set màu tên global: ${e.message}`));
-    }
-
-    // 2. Per-guild display name style
+    // Áp dụng cho tất cả các guild hiện có
     for (const guild of client.guilds.cache.values()) {
         await applyBotNameStyleToGuild(guild.id);
     }
@@ -1046,6 +1029,11 @@ const commands = [
         ))
         .addNumberOption(o => o.setName('hours').setDescription('Số giờ cộng mỗi game (mặc định 5)').setMinValue(0.1).setMaxValue(24))
         .addIntegerOption(o => o.setName('loops').setDescription('Số vòng chạy (mặc định 1)').setMinValue(1).setMaxValue(5)),
+
+    // LỆNH BOTSTYLE
+    new SlashCommandBuilder()
+        .setName('botstyle')
+        .setDescription('Chỉnh font & màu tên bot (Display Name Style)'),
 ];
 
 // ============================================================
@@ -1076,6 +1064,38 @@ client.on(Events.InteractionCreate, async interaction => {
         if (interaction.isChatInputCommand()) {
             const cmd = interaction.commandName;
 
+            if (cmd === 'botstyle') {
+                const modal = new ModalBuilder()
+                    .setCustomId('botstyle_modal')
+                    .setTitle('Chỉnh Style Tên Bot');
+                modal.addComponents(
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('font_id')
+                            .setLabel('Font ID (1-16) [Mặc định: 15 = Headbang]')
+                            .setStyle(TextInputStyle.Short)
+                            .setRequired(false)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('effect_id')
+                            .setLabel('Effect ID (1-8) [Mặc định: 8 = Gummy]')
+                            .setStyle(TextInputStyle.Short)
+                            .setRequired(false)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('colors')
+                            .setLabel('Màu (4 mã hex, cách nhau bởi dấu phẩy)')
+                            .setStyle(TextInputStyle.Paragraph)
+                            .setRequired(false)
+                            .setValue('#ff6fc2, #f54fa8, #ff9bd6, #d96ab7')
+                    )
+                );
+                await interaction.showModal(modal);
+                return;
+            }
+
             if (cmd === 'help') {
                 const embed = new EmbedBuilder()
                     .setTitle('Hướng dẫn sử dụng bot')
@@ -1092,6 +1112,7 @@ client.on(Events.InteractionCreate, async interaction => {
                         '<a:yh3_muiten:1535302764823842907> **`/nhay`** – Nhập cấu hình ngoài, nội dung trong modal\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/science`** – Discord Science Spoofer (menu 1-2-3-4, chỉ nhập Token + Cookie)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/bagege`** – Farm giờ chơi & game count (options mode/hours/loops)\n' +
+                        '<a:yh3_muiten:1535302764823842907> **`/botstyle`** – Chỉnh font/màu tên bot (Display Name Style)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/stop`** – Dừng spam của bạn (theo kênh hoặc tất cả)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/dung`** – Dừng spam của bạn (alias của `/stop`)\n' +
                         '<a:yh3_muiten:1535302764823842907> **`/help`** – Hiển thị hướng dẫn này\n\n' +
@@ -1500,6 +1521,59 @@ client.on(Events.InteractionCreate, async interaction => {
 
         if (interaction.isModalSubmit()) {
             const modalId = interaction.customId;
+
+            if (modalId === 'botstyle_modal') {
+                try {
+                    const fontIdRaw = interaction.fields.getTextInputValue('font_id').trim();
+                    const effectIdRaw = interaction.fields.getTextInputValue('effect_id').trim();
+                    const colorsRaw = interaction.fields.getTextInputValue('colors').trim();
+
+                    const fontId = fontIdRaw ? parseInt(fontIdRaw) : BOT_NAME_STYLE.display_name_font_id;
+                    const effectId = effectIdRaw ? parseInt(effectIdRaw) : BOT_NAME_STYLE.display_name_effect_id;
+
+                    if (isNaN(fontId) || fontId < 1 || fontId > 16) {
+                        return interaction.reply({ content: '❌ Font ID phải từ 1 đến 16.', ephemeral: true });
+                    }
+                    if (isNaN(effectId) || effectId < 1 || effectId > 8) {
+                        return interaction.reply({ content: '❌ Effect ID phải từ 1 đến 8.', ephemeral: true });
+                    }
+
+                    let colors = [];
+                    if (colorsRaw) {
+                        const hexList = colorsRaw.split(',').map(s => s.trim()).filter(Boolean);
+                        for (const hex of hexList) {
+                            const clean = hex.replace('#', '');
+                            if (!/^[0-9A-Fa-f]{6}$/.test(clean)) {
+                                return interaction.reply({ content: `❌ Mã màu không hợp lệ: ${hex}. Dùng định dạng #RRGGBB.`, ephemeral: true });
+                            }
+                            colors.push(parseInt(clean, 16));
+                        }
+                    } else {
+                        colors = [...BOT_NAME_STYLE.display_name_colors];
+                    }
+
+                    if (colors.length === 0) colors = [...BOT_NAME_STYLE.display_name_colors];
+
+                    BOT_NAME_STYLE.display_name_font_id = fontId;
+                    BOT_NAME_STYLE.display_name_effect_id = effectId;
+                    BOT_NAME_STYLE.display_name_colors = colors;
+
+                    await interaction.deferReply({ ephemeral: true });
+                    await applyBotNameStyle();
+
+                    const colorHexStr = colors.map(c => '#' + c.toString(16).padStart(6, '0').toUpperCase()).join(', ');
+                    await interaction.editReply({
+                        content: `✅ Đã cập nhật style tên bot!\nFont ID: \`${fontId}\` | Effect ID: \`${effectId}\` | Màu: \`${colorHexStr}\`\n\n⚠️ **Lưu ý:** Style chỉ hiển thị đầy đủ (font + màu + hiệu ứng) trong **hồ sơ cá nhân (profile)**. Trong khung chat, Discord chỉ hiển thị **font** với màu mặc định của server[reference:11].`
+                    });
+                } catch (e) {
+                    console.error('❌ Lỗi xử lý modal botstyle:', e);
+                    try {
+                        if (interaction.deferred) await interaction.editReply({ content: `❌ Lỗi: ${e.message}` });
+                        else await interaction.reply({ content: `❌ Lỗi: ${e.message}`, ephemeral: true });
+                    } catch (_) {}
+                }
+                return;
+            }
 
             if (modalId === 'spamModal') {
                 try {
